@@ -185,7 +185,7 @@ function showCreationForm() {
     const showHome  = document.getElementById("f-showHome").checked;
     const showDocs  = document.getElementById("f-showDocs").checked;
 
-    if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\\u0000-\\u001f\\u007f=]/.test(username)) {
+    if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\u0000-\u001f\u007f=]/.test(username)) {
       showError("Invalid username", "Use a username of 1–64 characters without control characters or '='.");
       return;
     }
@@ -305,7 +305,7 @@ async function mountDiskette(file, knownPassword = null) {
   if (!(userIni instanceof Uint8Array)) throw new Error("Invalid user.ini entry");
   const userConf = ros["ini-parser"].parse(new TextDecoder("utf-8", { fatal: true }).decode(userIni));
   const username = typeof userConf.username === "string" ? userConf.username.trim() : "Guest";
-  if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\\u0000-\\u001f\\u007f]/.test(username)) {
+  if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\u0000-\u001f\u007f]/.test(username)) {
     throw new Error("Diskette contains an invalid username");
   }
 
@@ -324,7 +324,7 @@ async function mountDiskette(file, knownPassword = null) {
   desktopSettings.showDocs = storedSettings.showDocs === "0" ? "0" : "1";
 
   if (typeof storedSettings.wallpaper === "string" &&
-      /^System\\/wallpaper\\.(png|jpg|jpeg|webp|gif)$/i.test(storedSettings.wallpaper) &&
+      /^System\/wallpaper\.(png|jpg|jpeg|webp|gif)$/i.test(storedSettings.wallpaper) &&
       Object.prototype.hasOwnProperty.call(archive, storedSettings.wallpaper)) {
     desktopSettings.wallpaper = storedSettings.wallpaper;
   }
