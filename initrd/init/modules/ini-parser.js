@@ -55,6 +55,6 @@ ros["ini-parser"] = {
         lines.push(key + "=" + String(value));
       }
     }
-    return lines.join("\\n");
+    return lines.join("\n");
   }
 };
