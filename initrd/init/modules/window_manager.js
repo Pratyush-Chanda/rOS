@@ -340,6 +340,7 @@ style.textContent = `
 @keyframes minimize { from { opacity:1; transform:scale(1);    } to { opacity:0; transform:scale(0.8) translateY(20px); } }
 .ros-titlebar {
   background: var(--ros-window-titlebar, #111);
+  touch-action: none;
   padding: 0.5em;
   display: flex;
   justify-content: space-between;
@@ -358,7 +359,7 @@ style.textContent = `
 }
 .ros-controls button.close:hover { color: var(--ros-window-close, #ff5f56); }
 .ros-content { flex: 1; padding: 1em; overflow: auto; }
-.ros-resizer { position: absolute; background: transparent; z-index: 10; }
+.ros-resizer { position: absolute; background: transparent; z-index: 10; touch-action: none; }
 .ros-resizer.n  { top:-2px;    left:0;    right:0;   height:5px;  cursor:n-resize;  }
 .ros-resizer.s  { bottom:-2px; left:0;    right:0;   height:5px;  cursor:s-resize;  }
 .ros-resizer.e  { top:0;       bottom:0;  right:-2px; width:5px;  cursor:e-resize;  }
