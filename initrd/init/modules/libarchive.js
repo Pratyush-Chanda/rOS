@@ -1,115 +1,311 @@
-// libarchive.js — Universal Archive Support for rOS
-// Supports: zip, tar, gz, xz, 7z (via jszip, lzma.js, 7z.js)
+// libarchive.js — bounded archive import/export for rOS
+// Supported input formats: ZIP, plain USTAR/POSIX TAR, and gzip-compressed TAR.
+// XZ is reported as unsupported until a real decoder is provided. 7z remains
+// optional and is not enabled by the default module list.
 
-console.log("[libarchive] Initializing universal archive module...");
+console.log("[libarchive] Initializing archive module...");
 
+const ARCHIVE_LIMITS = Object.freeze({
+  inputBytes: 128 * 1024 * 1024,
+  expandedBytes: 256 * 1024 * 1024,
+  entryBytes: 64 * 1024 * 1024,
+  entries: 4096,
+  pathLength: 1024,
+  pathSegments: 32
+});
 
+function asBytes(buffer) {
+  if (buffer instanceof Uint8Array) return buffer;
+  if (buffer instanceof ArrayBuffer) return new Uint8Array(buffer);
+  if (ArrayBuffer.isView(buffer)) {
+    return new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  }
+  throw new TypeError("Archive input must be an ArrayBuffer or Uint8Array");
+}
 
 function detectFormat(buffer) {
-  const bytes = new Uint8Array(buffer);
-  if (bytes[0] === 0x50 && bytes[1] === 0x4B) return "zip"; // PK
-  if (bytes[0] === 0x1F && bytes[1] === 0x8B) return "gz";  // GZIP
-  if (bytes[0] === 0xFD && bytes[1] === 0x37 && bytes[2] === 0x7A) return "xz"; // XZ
-  if (bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC) return "7z"; // 7z
-  if (bytes[257] === 0x75 && bytes[258] === 0x73 && bytes[259] === 0x74) return "tar"; // ustar
+  const bytes = asBytes(buffer);
+  if (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4B) return "zip";
+  if (bytes.length >= 2 && bytes[0] === 0x1F && bytes[1] === 0x8B) return "gz";
+  if (bytes.length >= 6 && bytes[0] === 0xFD && bytes[1] === 0x37 && bytes[2] === 0x7A) return "xz";
+  if (bytes.length >= 6 && bytes[0] === 0x37 && bytes[1] === 0x7A && bytes[2] === 0xBC) return "7z";
+  if (bytes.length >= 265 && new TextDecoder().decode(bytes.subarray(257, 262)) === "ustar") return "tar";
   return "unknown";
 }
 
-function parseTarSize(bytes) {
-  // POSIX tar stores size as octal ASCII, but GNU tar switches to a
-  // base-256 encoding (top bit of the first byte set) for large files.
-  if (bytes[0] & 0x80) {
-    let size = 0n;
-    for (let i = 1; i < bytes.length; i++) size = (size << 8n) | BigInt(bytes[i]);
-    return Number(size);
+function normaliseArchivePath(inputPath) {
+  if (typeof inputPath !== "string") throw new Error("Archive contains a non-text path");
+  if (!inputPath || inputPath.length > ARCHIVE_LIMITS.pathLength) {
+    throw new Error("Archive contains an empty or excessively long path");
   }
-  const str = new TextDecoder().decode(bytes).replace(/\0.*/, "").trim();
-  return str ? parseInt(str, 8) : 0;
+  if (inputPath.includes("\\") || inputPath.includes("\0") || inputPath.startsWith("/")) {
+    throw new Error("Archive contains an unsafe path: " + inputPath.slice(0, 120));
+  }
+  if (/^[A-Za-z]:/.test(inputPath) || inputPath.includes(":")) {
+    throw new Error("Archive contains a drive-qualified or colon path");
+  }
+
+  // A leading ./ is common in TAR archives; remove it, then reject all
+  // remaining empty, dot, or parent-directory components.
+  let path = inputPath;
+  while (path.startsWith("./")) path = path.slice(2);
+  if (!path || path.endsWith("/")) throw new Error("Archive contains an invalid file path");
+
+  const parts = path.split("/");
+  if (parts.length > ARCHIVE_LIMITS.pathSegments) throw new Error("Archive path is too deeply nested");
+  for (const part of parts) {
+    if (!part || part === "." || part === "..") throw new Error("Archive contains a traversal or malformed path");
+    if (part === "__proto__" || part === "prototype" || part === "constructor") {
+      throw new Error("Archive contains a reserved path component");
+    }
+    if (/[\u0000-\u001f\u007f]/.test(part)) throw new Error("Archive path contains control characters");
+  }
+  return path;
+}
+
+function createFileMap() {
+  return Object.create(null);
+}
+
+function addFile(files, path, data, state) {
+  const safePath = normaliseArchivePath(path);
+  if (Object.prototype.hasOwnProperty.call(files, safePath)) {
+    throw new Error("Archive contains a duplicate file path: " + safePath);
+  }
+
+  const bytes = asBytes(data);
+  if (bytes.byteLength > ARCHIVE_LIMITS.entryBytes) {
+    throw new Error("Archive entry exceeds the per-file size limit: " + safePath);
+  }
+  if (state.count + 1 > ARCHIVE_LIMITS.entries) throw new Error("Archive contains too many entries");
+  if (state.totalBytes + bytes.byteLength > ARCHIVE_LIMITS.expandedBytes) {
+    throw new Error("Archive expands beyond the total size limit");
+  }
+
+  // A regular file cannot also be the parent directory of another file.
+  const parts = safePath.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const parent = parts.slice(0, i).join("/");
+    if (Object.prototype.hasOwnProperty.call(files, parent)) {
+      throw new Error("Archive contains conflicting file and directory paths");
+    }
+  }
+  const prefix = safePath + "/";
+  for (const existing of Object.keys(files)) {
+    if (existing.startsWith(prefix)) {
+      throw new Error("Archive contains conflicting file and directory paths");
+    }
+  }
+
+  files[safePath] = bytes;
+  state.count++;
+  state.totalBytes += bytes.byteLength;
+}
+
+function parseTarNumber(field, label) {
+  const bytes = asBytes(field);
+  if (bytes.length && (bytes[0] & 0x80)) {
+    // GNU base-256 positive number. The next-highest bit is the sign bit.
+    if (bytes[0] & 0x40) throw new Error("Negative TAR " + label + " is not supported");
+    let value = BigInt(bytes[0] & 0x3F);
+    for (let i = 1; i < bytes.length; i++) value = (value << 8n) | BigInt(bytes[i]);
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("TAR " + label + " is too large");
+    return Number(value);
+  }
+
+  const text = new TextDecoder().decode(bytes).replace(/\0.*$/, "").trim();
+  if (!text) return 0;
+  if (!/^[0-7]+$/.test(text)) throw new Error("Invalid TAR " + label);
+  const value = Number.parseInt(text, 8);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid TAR " + label);
+  return value;
+}
+
+function decodeTarString(field) {
+  const bytes = asBytes(field);
+  const zero = bytes.indexOf(0);
+  const end = zero === -1 ? bytes.length : zero;
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end));
 }
 
 function parseTar(buffer) {
-  const files = {};
-  const bytes = new Uint8Array(buffer);
+  const bytes = asBytes(buffer);
+  const files = createFileMap();
+  const state = { count: 0, totalBytes: 0 };
   let offset = 0;
-  // Two consecutive 512-byte zero blocks mark the end of the archive.
+
   while (offset + 512 <= bytes.length) {
     const header = bytes.subarray(offset, offset + 512);
-    if (header.every(b => b === 0)) break;
+    if (header.every(value => value === 0)) break;
 
-    const name = new TextDecoder().decode(header.subarray(0, 100)).replace(/\0.*/, "");
-    const size = parseTarSize(header.subarray(124, 136));
-    if (!name) break;
+    const storedChecksum = parseTarNumber(header.subarray(148, 156), "checksum");
+    let calculatedChecksum = 0;
+    for (let i = 0; i < 512; i++) {
+      calculatedChecksum += (i >= 148 && i < 156) ? 32 : header[i];
+    }
+    if (storedChecksum !== calculatedChecksum) throw new Error("TAR header checksum mismatch");
 
-    const start = offset + 512;
-    files[name] = bytes.slice(start, start + size);
-    offset = start + Math.ceil(size / 512) * 512;
+    const name = decodeTarString(header.subarray(0, 100));
+    const prefix = decodeTarString(header.subarray(345, 500));
+    const rawPath = prefix ? prefix + "/" + name : name;
+    if (!rawPath) throw new Error("TAR entry has an empty path");
+
+    const size = parseTarNumber(header.subarray(124, 136), "entry size");
+    if (size > ARCHIVE_LIMITS.entryBytes) throw new Error("TAR entry exceeds the per-file size limit");
+    const type = String.fromCharCode(header[156] || 48);
+    const dataStart = offset + 512;
+    const dataEnd = dataStart + size;
+    const paddedEnd = dataStart + Math.ceil(size / 512) * 512;
+
+    if (!Number.isSafeInteger(dataEnd) || dataEnd > bytes.length || paddedEnd > bytes.length) {
+      throw new Error("TAR entry is truncated or has an invalid size");
+    }
+
+    if (type === "0" || type === "\0" || type === "7") {
+      addFile(files, rawPath, bytes.slice(dataStart, dataEnd), state);
+    } else if (type === "5") {
+      if (size !== 0) throw new Error("TAR directory entry unexpectedly contains data");
+      // Directories are represented implicitly by their contained files.
+      if (rawPath.includes("..") || rawPath.startsWith("/") || rawPath.includes("\\")) {
+        throw new Error("TAR contains an unsafe directory path");
+      }
+    } else {
+      throw new Error("Unsupported TAR entry type: " + type);
+    }
+
+    offset = paddedEnd;
+  }
+
+  if (state.count === 0) throw new Error("TAR archive contains no regular files");
+  return files;
+}
+
+function validateZipMetadata(archive) {
+  const names = Object.keys(archive.files);
+  if (names.length > ARCHIVE_LIMITS.entries) throw new Error("Archive contains too many entries");
+
+  let advertisedTotal = 0;
+  const paths = new Set();
+  for (const name of names) {
+    const entry = archive.files[name];
+    if (entry.dir) continue;
+    const originalName = entry.unsafeOriginalName || name;
+    const safePath = normaliseArchivePath(originalName);
+    if (paths.has(safePath)) throw new Error("Archive contains duplicate paths");
+    paths.add(safePath);
+
+    const size = entry._data && entry._data.uncompressedSize;
+    if (!Number.isSafeInteger(size) || size < 0) {
+      throw new Error("ZIP entry has missing or invalid size metadata");
+    }
+    if (size > ARCHIVE_LIMITS.entryBytes) throw new Error("ZIP entry exceeds the per-file size limit");
+    advertisedTotal += size;
+    if (!Number.isSafeInteger(advertisedTotal) || advertisedTotal > ARCHIVE_LIMITS.expandedBytes) {
+      throw new Error("Archive expands beyond the total size limit");
+    }
+  }
+}
+
+function validateExtractedEntries(entries) {
+  const files = createFileMap();
+  const state = { count: 0, totalBytes: 0 };
+  for (const entry of entries) {
+    if (!entry || typeof entry.name !== "string" || entry.buffer == null) {
+      throw new Error("Archive extractor returned an invalid entry");
+    }
+    addFile(files, entry.name, entry.buffer, state);
   }
   return files;
 }
 
-// NOTE: archive-level password options used to be accepted here and handed
-// straight to JSZip's generateAsync/loadAsync. Stock JSZip has no built-in
-// encryption support, so that option was a silent no-op — files were never
-// actually protected. Encryption now lives one layer up, in crypto.js
-// (real AES-GCM over the whole packed buffer), so this module only ever
-// deals with plain archive bytes.
+// Archive-level password options are intentionally not handled here.
+// .rdi encryption wraps the entire packed archive in crypto.js.
 ros.libarchive = {
+  limits: ARCHIVE_LIMITS,
+
   async unpack(buffer) {
-    const format = detectFormat(buffer);
-    let files = {};
+    const bytes = asBytes(buffer);
+    if (bytes.byteLength === 0) throw new Error("Archive is empty");
+    if (bytes.byteLength > ARCHIVE_LIMITS.inputBytes) throw new Error("Archive exceeds the compressed size limit");
+
+    const format = detectFormat(bytes);
+    let files;
 
     switch (format) {
       case "zip": {
+        if (typeof JSZip === "undefined") throw new Error("ZIP support is not available");
         const zip = new JSZip();
-        const archive = await zip.loadAsync(buffer);
-        for (const path in archive.files) {
-          if (archive.files[path].dir) continue;
-          files[path] = await archive.files[path].async("uint8array");
+        const archive = await zip.loadAsync(bytes);
+        validateZipMetadata(archive);
+
+        files = createFileMap();
+        const state = { count: 0, totalBytes: 0 };
+        for (const name of Object.keys(archive.files)) {
+          const entry = archive.files[name];
+          if (entry.dir) continue;
+          const originalName = entry.unsafeOriginalName || name;
+          const content = await entry.async("uint8array");
+          const expectedSize = entry._data.uncompressedSize;
+          if (content.byteLength !== expectedSize) throw new Error("ZIP entry size did not match its metadata");
+          addFile(files, originalName, content, state);
         }
         break;
       }
       case "gz": {
-        if (!ros.lzma) throw new Error("lzma module not loaded");
-        const raw = await ros.lzma.decompressGzip(buffer);
+        if (!ros.lzma || typeof ros.lzma.decompressGzip !== "function") {
+          throw new Error("GZIP support is not available");
+        }
+        const raw = await ros.lzma.decompressGzip(bytes, ARCHIVE_LIMITS.expandedBytes);
+        if (raw.byteLength > ARCHIVE_LIMITS.expandedBytes) throw new Error("GZIP archive expands beyond the total size limit");
         files = parseTar(raw);
         break;
       }
-      case "xz": {
-        if (!ros.lzma) throw new Error("lzma module not loaded");
-        const raw = await ros.lzma.decompress(buffer);
-        files = parseTar(raw);
-        break;
-      }
+      case "xz":
+        throw new Error("XZ archives are not supported by this build");
       case "7z": {
-        if (!ros["7z"] || !ros["7z"].extract) {
-          throw new Error("7z.js module not loaded or unsupported");
+        if (!ros["7z"] || typeof ros["7z"].extract !== "function") {
+          throw new Error("7z support is not installed");
         }
-        const extracted = await ros["7z"].extract(buffer);
-        for (const entry of extracted) {
-          files[entry.name] = entry.buffer;
-        }
+        // The optional 7z adapter must itself enforce decompression limits.
+        // Post-extraction limits here are an additional validation layer only.
+        files = validateExtractedEntries(await ros["7z"].extract(bytes));
         break;
       }
-      case "tar": {
-        files = parseTar(buffer);
+      case "tar":
+        files = parseTar(bytes);
         break;
-      }
       default:
-        throw new Error("Unsupported archive format");
+        throw new Error("Unsupported or unrecognised archive format");
     }
 
+    if (!files || Object.keys(files).length === 0) throw new Error("Archive contains no usable files");
     return files;
   },
 
-  async pack(files = {}) {
+  async pack(inputFiles = {}) {
+    if (typeof JSZip === "undefined") throw new Error("ZIP support is not available");
+    if (!inputFiles || typeof inputFiles !== "object") throw new TypeError("Files must be an object");
+
+    const names = Object.keys(inputFiles);
+    if (names.length > ARCHIVE_LIMITS.entries) throw new Error("Too many files to pack");
+
     const zip = new JSZip();
-    for (const path in files) zip.file(path, files[path]);
-    return await zip.generateAsync({
+    const state = { count: 0, totalBytes: 0 };
+    const checked = createFileMap();
+    for (const name of names) {
+      const value = inputFiles[name];
+      addFile(checked, name, value, state);
+    }
+    for (const name of Object.keys(checked)) zip.file(name, checked[name]);
+
+    const packed = await zip.generateAsync({
       type: "uint8array",
       compression: "DEFLATE",
-      compressionOptions: { level: 9 }
+      compressionOptions: { level: 6 }
     });
+    if (packed.byteLength > ARCHIVE_LIMITS.inputBytes) throw new Error("Packed diskette exceeds the export size limit");
+    return packed;
   }
 };
 
-console.log("[libarchive] Universal archive support ready");
+console.log("[libarchive] Archive module ready");
