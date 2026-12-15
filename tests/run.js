@@ -1,6 +1,10 @@
 import "../initrd/init/modules/init.js";
 import "../initrd/init/modules/fs.js";
+import "../initrd/init/modules/cache.js";
+import "../initrd/init/modules/memfs.js";
 import "../initrd/init/modules/ini-parser.js";
+import "../initrd/init/modules/events.js";
+import "../initrd/init/modules/ipc.js";
 import "../initrd/init/modules/libarchive.js";
 
 const results = document.getElementById("results");
@@ -203,6 +207,44 @@ await test("ZIP importer rejects oversized entry metadata before extraction", as
     catch { rejected = true; }
     assert(rejected, "Oversized ZIP entry was accepted");
   });
+});
+
+
+await test("cache safely stores false values and special keys", () => {
+  ros.cache.setApp("__proto__", false);
+  assert(ros.cache.getApp("__proto__") === false, "False cache value was lost");
+  assert(Object.getPrototypeOf(ros.cache.app) === null, "Cache namespace should have a null prototype");
+  assert(ros.cache.deleteApp("__proto__"), "Cache deletion should report success");
+});
+
+await test("temporary filesystem preserves empty files and special paths", () => {
+  const files = Object.create(null);
+  files["__proto__"] = new Uint8Array([7]);
+  files["empty"] = new Uint8Array(0);
+  ros.memfs.mount("test-volume", files);
+  assert(ros.memfs.read("test-volume", "__proto__")[0] === 7, "Special path was not stored as data");
+  assert(ros.memfs.exists("test-volume", "empty"), "Empty file should exist");
+  assert(ros.memfs.read("test-volume", "empty") instanceof Uint8Array, "Empty file should remain readable");
+  assert(ros.memfs.unmount("test-volume"), "Unmount should report success");
+  assert(!ros.memfs.exists("test-volume", "empty"), "Unmount should remove the mount");
+});
+
+await test("event subscriptions can be removed", () => {
+  let calls = 0;
+  const remove = ros.events.on("ros:test:unsubscribe", () => calls++);
+  ros.events.emit("ros:test:unsubscribe", {});
+  remove();
+  ros.events.emit("ros:test:unsubscribe", {});
+  assert(calls === 1, "Removed listener still received an event");
+});
+
+await test("IPC subscriptions can be removed", () => {
+  let calls = 0;
+  const remove = ros.ipc.receive("test-unsubscribe", () => calls++);
+  ros.ipc.send("test-unsubscribe", {});
+  remove();
+  ros.ipc.send("test-unsubscribe", {});
+  assert(calls === 1, "Removed IPC listener still received a message");
 });
 
 summary.textContent = passed + " passed, " + failed + " failed.";
