@@ -31,7 +31,7 @@ This file separates checked-in behaviour from the intended future platform. Upda
 | Events and IPC | Browser `CustomEvent` helpers | Local page only |
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
-| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, and TAR/archive validation logic | Added; not yet run in a real browser |
+| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; not yet run in a real browser |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
