@@ -17,7 +17,7 @@ This file separates checked-in behaviour from the intended future platform. Upda
 | Crash display | `ros.panic` renders a browser crash screen | Implemented prototype |
 | Window manager | DOM-built window chrome, pointer-based move/resize, minimise/restore/maximise/close, close fallback, preview URL cleanup | Implemented prototype; browser verification pending |
 | Desktop panel | Clock, taskbar integration, power menu; duplicate panel initialisation guarded | Implemented prototype; browser verification pending |
-| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, app dock; repeated desktop rendering guarded | Implemented prototype; browser verification pending |
+| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, keyboard-accessible desktop icons and file rows, app dock; repeated desktop rendering guarded | Implemented prototype; browser verification pending |
 | File preview | Basic image and text/JSON preview | Limited |
 | Theme | JSON configuration mapped to CSS custom properties | Implemented prototype |
 | App registry | Validated identifiers, duplicate registration rejection, launch error handling, window-linked task tracking | Implemented prototype; same-page execution |
