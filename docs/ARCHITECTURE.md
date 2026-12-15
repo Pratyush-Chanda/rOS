@@ -1,0 +1,152 @@
+# rOS architecture
+
+## 1. Product direction
+
+rOS is intended to become a self-hosted computing environment managed through a browser-based desktop. A Linux machine provides the host resources; the browser presents the desktop and management UI.
+
+The defining architectural rule is that the owner controls which users and applications can access which data and capabilities. The UI is not itself a security boundary. Permissions must be enforced by the host service and the operating system.
+
+The project is independent. It is not a CasaOS fork and has no architectural or code dependency on the separate SAND or WEMU projects.
+
+## 2. Transitional architecture
+
+The current repository contains the browser desktop prototype only. The intended platform adds a host service in a later stage.
+
+~~~text
+Current repository
+┌────────────────────────────────────────────┐
+│ Browser                                    │
+│                                            │
+│ index.html                                 │
+│ vmlinuz.js (module bootstrapper)           │
+│ ros namespace and JavaScript modules      │
+│ desktop / panel / window manager           │
+│ .rdi import/export                         │
+└────────────────────────────────────────────┘
+
+Intended future platform
+┌────────────────────────────────────────────┐
+│ Browser                                    │
+│ rOS Desktop                                │
+│ windows · launcher · settings · app views │
+└─────────────────────┬──────────────────────┘
+                      │ authenticated, versioned API
+┌─────────────────────▼──────────────────────┐
+│ rOS host service                           │
+│ identity · API · policy · events           │
+├──────────────┬──────────────┬──────────────┤
+│ Storage      │ App manager  │ System       │
+│ broker       │ and runtime  │ information  │
+├──────────────┴──────────────┴──────────────┤
+│ Permission evaluation and audit            │
+└─────────────────────┬──────────────────────┘
+                      │ narrowly scoped OS interfaces
+┌─────────────────────▼──────────────────────┐
+│ Linux host                                 │
+│ filesystems · processes · networking      │
+│ services · optional container engine      │
+└────────────────────────────────────────────┘
+~~~
+
+The future service may be called `rosd`; that name is a proposal, not a current binary or stable interface.
+
+## 3. Current browser implementation
+
+### Entry and bootstrap
+
+- `index.html` supplies the splash screen and loads `vmlinuz.js`.
+- `vmlinuz.js` imports `init.js` first, reads `etc/modules.json`, and loads the remaining modules in order.
+- String entries in the module list are loaded from `initrd/init/modules/`.
+- Object entries provide a name and a path for additional modules such as the desktop and panel.
+- A required module failure calls `ros.panic`; an optional userspace module failure is logged and boot continues.
+- The bootstrapper removes the splash and emits `kernel:ready`.
+
+The terms `vmlinuz`, `kernel`, and `initrd` are currently part of the project's OS-inspired naming. They do not indicate that the browser is booting a real kernel or using a Linux initramfs.
+
+### Desktop
+
+- `window_manager.js` supplies window creation and lifecycle operations.
+- `panel.js` supplies the top panel, window taskbar, clock, and power menu.
+- `desktop.js` supplies desktop icons, folder browsing, basic previews, and the app dock.
+- `theme.js` loads `etc/theme.json` and publishes CSS custom properties.
+
+### User diskette and data
+
+- `diskman.js` creates and loads `.rdi` archive files.
+- `crypto.js` implements the `RDI1` encrypted wrapper using PBKDF2-SHA256 and AES-256-GCM.
+- `libarchive.js` handles archive packing and unpacking.
+- Loaded archive content is copied into the in-memory `ros.fs` store; this is not a mount of the host filesystem.
+
+### Other modules
+
+- `apps.js` is a registry of JavaScript launch callbacks.
+- `fs.js`, `memfs.js`, and `cache.js` are in-memory stores.
+- `proc.js` provides simulated task records and uptime.
+- `shell.js` implements a small set of demonstration commands.
+- `events.js` and `ipc.js` are browser event-based communication helpers.
+- `power.js` performs browser-level restart/close behaviour.
+- `tauri.js` detects an optional Tauri environment and exposes a limited window-control interface when available.
+
+## 4. Intended host services
+
+### rOS Core
+
+Responsibilities:
+- Authenticate users and issue scoped sessions.
+- Expose a versioned API for the desktop.
+- Route requests to policy-controlled services.
+- Track service health, events, and audit history.
+- Coordinate app lifecycle operations.
+
+It must not provide arbitrary shell execution to the browser.
+
+### Storage broker
+
+Responsibilities:
+- Expose only administrator-configured roots.
+- Authorise operations per user and application.
+- Support read-only and read/write grants.
+- Validate canonical paths and prevent traversal and symlink escape.
+- Keep application-private data separate from user data and system files.
+
+The browser must not receive arbitrary host paths plus unrestricted filesystem access.
+
+### Permission service
+
+Every privileged operation should have a clear subject, object, action, and decision. For example:
+
+- Subject: user or application identity.
+- Object: a configured storage root, network destination, service, or device.
+- Action: read, write, list, bind, connect, or manage.
+- Decision: allowed or denied by policy, with an audit record where appropriate.
+
+Default to deny. Permissions should be explicit, visible to the owner, revocable, and enforced by the service that performs the operation.
+
+### Application manager
+
+The application manager will own app metadata, installation state, permissions, lifecycle, health, and runtime adapters. The UI should communicate through the rOS API rather than talking directly to Docker or Podman.
+
+## 5. Application runtime direction
+
+The runtime is intentionally deferred. The project should first complete and stabilise the current browser baseline. Only after that gate and the host-service/security design should an OCI backend be selected.
+
+Rootless Podman and Docker Engine are candidates for later adapters. The platform should define an rOS-level application contract so that UI and permission logic are not hard-wired to one engine.
+
+## 6. Trust boundaries
+
+1. Browser UI to host API: authenticated, origin-checked, versioned requests.
+2. Host API to policy layer: every operation is authorised server-side.
+3. Policy layer to host resources: narrowly scoped OS interfaces.
+4. Application runtime to host: isolated process/container boundaries and explicit resource grants.
+5. Imported content to rOS: untrusted until validated.
+
+A permission control displayed in the browser is not enforcement. Enforcement must happen at the host service and, where possible, the operating system/runtime boundary.
+
+## 7. Architectural constraints
+
+- Linux is the initial host target.
+- The browser is the management interface, not the host authority.
+- Keep the host service unprivileged by default.
+- Never expose host root credentials or arbitrary commands to the frontend.
+- Keep storage, policy, app lifecycle, and system reporting as distinct services/modules.
+- Do not begin Docker/Podman work before the Stage 0 exit criteria in `PLAN.md` are met.
