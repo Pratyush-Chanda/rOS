@@ -6,7 +6,6 @@ rOS is intended to become a self-hosted computing environment managed through a 
 
 The defining architectural rule is that the owner controls which users and applications can access which data and capabilities. The UI is not itself a security boundary. Permissions must be enforced by the host service and the operating system.
 
-The project is independent. It is not a CasaOS fork and has no architectural or code dependency on the separate SAND or WEMU projects.
 
 ## 2. Transitional architecture
 
