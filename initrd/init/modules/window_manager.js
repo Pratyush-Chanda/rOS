@@ -89,6 +89,7 @@ ros.windows = {
     let isClosing = false;
     let isClosed = false;
     let minimizeTimer = null;
+    let closeTimer = null;
     let previousState = null;
 
     const removePointerListeners = () => {
@@ -198,12 +199,22 @@ ros.windows = {
         clearTimeout(minimizeTimer);
         minimizeTimer = null;
       }
-      win.removeEventListener("animationend", completeMinimize);
+      win.removeEventListener("animationend", onMinimizeAnimation);
       if (isMinimized || isClosing || isClosed) return;
       isMinimized = true;
       win.classList.remove("minimizing");
       win.style.display = "none";
       ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title: safeTitle });
+    };
+
+    const onMinimizeAnimation = event => {
+      if (event.target === win) completeMinimize();
+    };
+
+    const onWindowTransitionEnd = event => {
+      if (event.target !== win) return;
+      win.classList.remove("transitioning");
+      win.removeEventListener("transitionend", onWindowTransitionEnd);
     };
 
     win.restoreWindow = () => {
@@ -212,7 +223,7 @@ ros.windows = {
         clearTimeout(minimizeTimer);
         minimizeTimer = null;
       }
-      win.removeEventListener("animationend", completeMinimize);
+      win.removeEventListener("animationend", onMinimizeAnimation);
       isMinimized = false;
       win.classList.remove("minimizing");
       win.style.display = "";
@@ -224,7 +235,7 @@ ros.windows = {
     minBtn.addEventListener("click", () => {
       if (isMinimized || isClosing || isClosed) return;
       win.classList.add("minimizing");
-      win.addEventListener("animationend", completeMinimize, { once: true });
+      win.addEventListener("animationend", onMinimizeAnimation);
       minimizeTimer = setTimeout(completeMinimize, 250);
     });
 
@@ -241,11 +252,16 @@ ros.windows = {
         Object.assign(win.style, previousState);
         isMaximized = false;
       }
-      win.addEventListener("transitionend", () => win.classList.remove("transitioning"), { once: true });
+      win.addEventListener("transitionend", onWindowTransitionEnd);
     });
 
     const finalizeClose = () => {
       if (isClosed) return;
+      if (closeTimer !== null) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
+      win.removeEventListener("animationend", onCloseAnimation);
       isClosed = true;
       removePointerListeners();
       dragState = null;
@@ -257,6 +273,10 @@ ros.windows = {
       ros.events?.emit("ros:window:closed", { id: win.dataset.winId, title: safeTitle });
     };
 
+    const onCloseAnimation = event => {
+      if (event.target === win) finalizeClose();
+    };
+
     closeBtn.addEventListener("click", () => {
       if (isClosing || isClosed) return;
       isClosing = true;
@@ -264,12 +284,12 @@ ros.windows = {
         clearTimeout(minimizeTimer);
         minimizeTimer = null;
       }
-      win.removeEventListener("animationend", completeMinimize);
+      win.removeEventListener("animationend", onMinimizeAnimation);
       win.classList.remove("minimizing");
       win.style.display = "";
       win.classList.add("closing");
-      win.addEventListener("animationend", finalizeClose, { once: true });
-      setTimeout(finalizeClose, 250);
+      win.addEventListener("animationend", onCloseAnimation);
+      closeTimer = setTimeout(finalizeClose, 250);
     });
 
     return win;
