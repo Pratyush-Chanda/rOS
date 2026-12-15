@@ -34,6 +34,22 @@ function writeAscii(target, offset, length, value) {
   }
 }
 
+
+async function withZipFixture(entries, callback) {
+  const previous = window.JSZip;
+  window.JSZip = class {
+    async loadAsync() {
+      return { files: entries };
+    }
+  };
+  try {
+    return await callback();
+  } finally {
+    if (previous === undefined) delete window.JSZip;
+    else window.JSZip = previous;
+  }
+}
+
 function makeTar(path, content, type = "0") {
   const payload = new TextEncoder().encode(content);
   const paddedLength = Math.ceil(payload.length / 512) * 512;
@@ -122,6 +138,71 @@ await test("TAR importer verifies header checksums", async () => {
   try { await ros.libarchive.unpack(archive); }
   catch { rejected = true; }
   assert(rejected, "Corrupt TAR header was accepted");
+});
+
+
+await test("ZIP importer accepts a safe file and ignores root directory metadata", async () => {
+  await withZipFixture({
+    "./": { dir: true, unsafeOriginalName: "./" },
+    "Documents/note.txt": {
+      dir: false,
+      unsafeOriginalName: "Documents/note.txt",
+      _data: { uncompressedSize: 4 },
+      async: async () => new TextEncoder().encode("note")
+    }
+  }, async () => {
+    const files = await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04]));
+    assert(new TextDecoder().decode(files["Documents/note.txt"]) === "note", "ZIP contents differ");
+  });
+});
+
+await test("ZIP importer rejects traversal paths before extraction", async () => {
+  await withZipFixture({
+    "../escape.txt": {
+      dir: false,
+      unsafeOriginalName: "../escape.txt",
+      _data: { uncompressedSize: 1 },
+      async: async () => new Uint8Array([120])
+    }
+  }, async () => {
+    let rejected = false;
+    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    catch { rejected = true; }
+    assert(rejected, "ZIP traversal path was accepted");
+  });
+});
+
+await test("ZIP importer rejects symbolic links", async () => {
+  await withZipFixture({
+    "Documents/link": {
+      dir: false,
+      unsafeOriginalName: "Documents/link",
+      unixPermissions: 0o120777,
+      _data: { uncompressedSize: 1 },
+      async: async () => new Uint8Array([120])
+    }
+  }, async () => {
+    let rejected = false;
+    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    catch { rejected = true; }
+    assert(rejected, "ZIP symbolic link was accepted");
+  });
+});
+
+await test("ZIP importer rejects oversized entry metadata before extraction", async () => {
+  await withZipFixture({
+    "Documents/huge.bin": {
+      dir: false,
+      unsafeOriginalName: "Documents/huge.bin",
+      _data: { uncompressedSize: 65 * 1024 * 1024 },
+      async: async () => { throw new Error("Entry should not be inflated"); }
+    }
+  }, async () => {
+    let rejected = false;
+    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    catch { rejected = true; }
+    assert(rejected, "Oversized ZIP entry was accepted");
+  });
 });
 
 summary.textContent = passed + " passed, " + failed + " failed.";
