@@ -10,9 +10,13 @@ ros.windows = {
     const safeTitle = String(title ?? "App");
     const minWidth = 200;
     const minHeight = 150;
-    const initialWidth = Number.isFinite(width) ? Math.max(minWidth, width) : 500;
-    const initialHeight = Number.isFinite(height) ? Math.max(minHeight, height) : 350;
     const panelHeight = document.getElementById("top-panel")?.getBoundingClientRect().height || 0;
+    const maxInitialWidth = Math.max(minWidth, window.innerWidth);
+    const maxInitialHeight = Math.max(minHeight, window.innerHeight - panelHeight);
+    const requestedWidth = Number.isFinite(width) ? Math.max(minWidth, width) : 500;
+    const requestedHeight = Number.isFinite(height) ? Math.max(minHeight, height) : 350;
+    const initialWidth = Math.min(requestedWidth, maxInitialWidth);
+    const initialHeight = Math.min(requestedHeight, maxInitialHeight);
 
     const win = document.createElement("div");
     win.className = "ros-window";
@@ -62,8 +66,8 @@ ros.windows = {
     }
 
     const offset = this.windows.length * 30;
-    const left = Math.max(0, Math.min(100 + offset, Math.max(0, window.innerWidth - Math.min(initialWidth, 100))));
-    const top = Math.max(panelHeight, Math.min(100 + offset, Math.max(panelHeight, window.innerHeight - 80)));
+    const left = Math.max(0, Math.min(100 + offset, Math.max(0, window.innerWidth - initialWidth)));
+    const top = Math.max(panelHeight, Math.min(100 + offset, Math.max(panelHeight, window.innerHeight - initialHeight)));
     Object.assign(win.style, {
       width: initialWidth + "px",
       height: initialHeight + "px",
@@ -157,7 +161,7 @@ ros.windows = {
     });
 
     titlebar.addEventListener("pointerdown", event => {
-      if (event.button !== 0 || event.target.closest(".ros-controls") || isMinimized || isClosing || isClosed) return;
+      if (event.button !== 0 || event.target.closest(".ros-controls") || isMinimized || isMaximized || isClosing || isClosed) return;
       event.preventDefault();
       dragState = {
         pointerId: event.pointerId,
@@ -169,7 +173,7 @@ ros.windows = {
 
     win.querySelectorAll(".ros-resizer").forEach(handle => {
       handle.addEventListener("pointerdown", event => {
-        if (event.button !== 0 || isMinimized || isClosing || isClosed) return;
+        if (event.button !== 0 || isMinimized || isMaximized || isClosing || isClosed) return;
         event.preventDefault();
         event.stopPropagation();
         const direction = Array.from(handle.classList).find(name =>
