@@ -14,7 +14,6 @@ The project is named **rOS**. This repository began as **rOS-WebArcade**; the ex
 - **Least privilege by default:** an application receives no host filesystem, device, or administrative access merely because it is installed.
 - **Useful before ambitious:** complete and stabilise the existing desktop and disk-image workflow before introducing a host runtime or container engine.
 - **A real boundary between UI and host:** the browser interface must not become a privileged shell. Host operations belong behind a narrow, authenticated service API.
-- **Independent identity:** rOS is its own project. It is not a CasaOS fork, and it is not part of the separate SAND or WEMU projects.
 
 ## Intended platform
 
