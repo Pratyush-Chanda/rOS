@@ -168,8 +168,9 @@ function parseTar(buffer) {
     } else if (type === "5") {
       if (size !== 0) throw new Error("TAR directory entry unexpectedly contains data");
       // Directories are represented implicitly by their contained files.
-      const directoryPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
-      normaliseArchivePath(directoryPath);
+      let directoryPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+      while (directoryPath.startsWith("./")) directoryPath = directoryPath.slice(2);
+      if (directoryPath && directoryPath !== ".") normaliseArchivePath(directoryPath);
     } else {
       throw new Error("Unsupported TAR entry type: " + type);
     }
@@ -190,8 +191,12 @@ function validateZipMetadata(archive) {
   for (const name of names) {
     const entry = archive.files[name];
     const originalName = entry.unsafeOriginalName || name;
-    const pathForValidation = entry.dir && originalName.endsWith("/")
+    let pathForValidation = entry.dir && originalName.endsWith("/")
       ? originalName.slice(0, -1) : originalName;
+    if (entry.dir) {
+      while (pathForValidation.startsWith("./")) pathForValidation = pathForValidation.slice(2);
+      if (!pathForValidation || pathForValidation === ".") continue;
+    }
     const safePath = normaliseArchivePath(pathForValidation);
     if (paths.has(safePath)) throw new Error("Archive contains duplicate paths");
     paths.add(safePath);
