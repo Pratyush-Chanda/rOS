@@ -361,7 +361,9 @@ function startLoginManager() {
 }
 
 function injectStyles() {
+  if (document.getElementById("rdiskette-styles")) return;
   const s = document.createElement("style");
+  s.id = "rdiskette-styles";
   s.textContent = `
     /* ── Container ───────────────────────────── */
     #rdiskette-loader {
