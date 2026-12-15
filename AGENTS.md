@@ -80,11 +80,12 @@ See `docs/SECURITY.md`.
 
 ## 7. Tests and verification
 
-There is currently no established automated test suite or build pipeline in the repository. Do not claim tests pass unless they were actually run.
+There is no CI-integrated test suite or build pipeline in the repository. A browser-run logic test page is provided at `tests/run.html`; do not claim those checks pass unless the page was actually run in a browser.
 
 For changes to the browser prototype, perform relevant manual checks at minimum:
 
 - Load the page from a local HTTP server and inspect the console.
+- Run `tests/run.html` and record its pass/fail summary.
 - Verify module loading and the expected boot hand-off.
 - Exercise the affected desktop, window, panel, app, or diskette flow.
 - Test both valid and invalid input for import, parsing, and permission-sensitive paths.
