@@ -10,6 +10,10 @@ The repository inventory when this plan was added contained no earlier `PLAN.md`
 
 The current codebase is the browser-based rOS desktop prototype. It is not yet the self-hosted host-management platform.
 
+## Stage 0 implementation progress
+
+Code work has begun on archive validation, diskette state replacement, nested folder handling, the app registry, and window lifecycle reliability. A browser logic test page now exists under `tests/`. These changes are not considered verified Stage 0 completion until the browser test page and the manual smoke checks have been run against the current checkout. Keep the Stage 0 acceptance checkboxes open until that verification is recorded.
+
 ## Stage 0 — Complete and stabilise the existing WebArcade baseline
 
 **Priority: first. No Docker/Podman work during this stage.**
