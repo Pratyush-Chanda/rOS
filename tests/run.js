@@ -5,6 +5,9 @@ import "../initrd/init/modules/memfs.js";
 import "../initrd/init/modules/ini-parser.js";
 import "../initrd/init/modules/events.js";
 import "../initrd/init/modules/ipc.js";
+import "../initrd/init/modules/proc.js";
+import "../initrd/init/modules/nanoid.js";
+import "../initrd/init/modules/apps.js";
 import "../initrd/init/modules/libarchive.js";
 
 const results = document.getElementById("results");
@@ -245,6 +248,37 @@ await test("IPC subscriptions can be removed", () => {
   remove();
   ros.ipc.send("test-unsubscribe", {});
   assert(calls === 1, "Removed IPC listener still received a message");
+});
+
+
+await test("application registration rejects duplicate and invalid identifiers", () => {
+  let duplicateRejected = false;
+  let invalidRejected = false;
+  try { ros.apps.register("test", () => null); } catch { duplicateRejected = true; }
+  try { ros.apps.register("../bad", () => null); } catch { invalidRejected = true; }
+  assert(duplicateRejected, "Duplicate application was accepted");
+  assert(invalidRejected, "Invalid application identifier was accepted");
+});
+
+await test("window-backed application tasks end when their window closes", () => {
+  ros.windows = {
+    open: () => ({ dataset: { winId: "test-app-window" } })
+  };
+  const opened = ros.apps.launch("test");
+  assert(opened?.dataset?.winId === "test-app-window", "Built-in app did not return its window");
+  assert(ros.proc.listTasks().length === 1, "Running app task was not tracked");
+  ros.events.emit("ros:window:closed", { id: "test-app-window" });
+  assert(ros.proc.listTasks().length === 0, "Closing the app window did not remove its task");
+});
+
+await test("completed and failed application launches do not leave stale tasks", () => {
+  ros.apps.register("test-immediate", () => 42);
+  ros.apps.launch("test-immediate");
+  assert(ros.proc.listTasks().length === 0, "Completed app left a task behind");
+
+  ros.apps.register("test-failure", () => { throw new Error("expected test failure"); });
+  ros.apps.launch("test-failure");
+  assert(ros.proc.listTasks().length === 0, "Failed app left a task behind");
 });
 
 summary.textContent = passed + " passed, " + failed + " failed.";
