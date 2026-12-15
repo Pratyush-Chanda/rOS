@@ -65,6 +65,7 @@ See [docs/STATUS.md](docs/STATUS.md) for the implementation inventory and [docs/
 | `AGENTS.md` | Instructions for contributors and coding agents. |
 | `PLAN.md` | Ordered project plan and stage gates. |
 | `docs/` | Architecture, security, storage, application-model, development, and status documentation. |
+| `tests/` | Browser-run logic checks for archive, storage, event, and application helpers. |
 
 ## Running the current prototype
 
