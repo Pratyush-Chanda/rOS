@@ -1,0 +1,128 @@
+import "../initrd/init/modules/init.js";
+import "../initrd/init/modules/fs.js";
+import "../initrd/init/modules/ini-parser.js";
+import "../initrd/init/modules/libarchive.js";
+
+const results = document.getElementById("results");
+const summary = document.getElementById("summary");
+let passed = 0;
+let failed = 0;
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message || "Assertion failed");
+}
+
+async function test(name, callback) {
+  const item = document.createElement("li");
+  try {
+    await callback();
+    item.className = "pass";
+    item.textContent = "PASS — " + name;
+    passed++;
+  } catch (error) {
+    item.className = "fail";
+    item.textContent = "FAIL — " + name + ": " + error.message;
+    failed++;
+    console.error("[rOS tests]", name, error);
+  }
+  results.appendChild(item);
+}
+
+function writeAscii(target, offset, length, value) {
+  for (let index = 0; index < Math.min(length, value.length); index++) {
+    target[offset + index] = value.charCodeAt(index);
+  }
+}
+
+function makeTar(path, content, type = "0") {
+  const payload = new TextEncoder().encode(content);
+  const paddedLength = Math.ceil(payload.length / 512) * 512;
+  const archive = new Uint8Array(512 + paddedLength + 1024);
+  const header = archive.subarray(0, 512);
+
+  writeAscii(header, 0, 100, path);
+  writeAscii(header, 100, 8, "0000644");
+  writeAscii(header, 108, 8, "0000000");
+  writeAscii(header, 116, 8, "0000000");
+  writeAscii(header, 124, 12, payload.length.toString(8).padStart(11, "0") + "\0");
+  writeAscii(header, 136, 12, "00000000000\0");
+  header.fill(32, 148, 156);
+  header[156] = type.charCodeAt(0);
+  writeAscii(header, 257, 6, "ustar\0");
+  writeAscii(header, 263, 2, "00");
+
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  writeAscii(header, 148, 8, checksum.toString(8).padStart(6, "0") + "\0 ");
+
+  archive.set(payload, 512);
+  return archive;
+}
+
+await test("INI parser handles CRLF and LF line endings", () => {
+  const parsed = ros["ini-parser"].parse("username=alice\r\n[desktop]\r\nshowHome=1\n");
+  assert(parsed.username === "alice", "Top-level value did not parse");
+  assert(parsed.desktop.showHome === "1", "Section value did not parse");
+});
+
+await test("INI parser creates prototype-safe configuration objects", () => {
+  const parsed = ros["ini-parser"].parse("__proto__=kept\nconstructor=value");
+  assert(Object.getPrototypeOf(parsed) === null, "Parsed config should have a null prototype");
+  assert(parsed["__proto__"] === "kept", "Own __proto__ value should be preserved as data");
+});
+
+await test("INI stringify and parse round-trip", () => {
+  const source = { username: "alice", desktop: { iconSize: "medium", showDocs: "1" } };
+  const text = ros["ini-parser"].stringify(source);
+  assert(text.includes("\n"), "INI serializer did not emit real line breaks");
+  const parsed = ros["ini-parser"].parse(text);
+  assert(parsed.username === "alice" && parsed.desktop.showDocs === "1", "Round-trip values differ");
+});
+
+await test("filesystem preserves empty files and supports replacement", () => {
+  ros.fs.write("empty.bin", new Uint8Array(0));
+  assert(ros.fs.exists("empty.bin"), "Empty file should exist");
+  assert(ros.fs.read("empty.bin") instanceof Uint8Array, "Empty file should remain readable");
+  ros.fs.replaceAll({ "fresh.txt": new TextEncoder().encode("fresh") });
+  assert(!ros.fs.exists("empty.bin"), "Replacement should remove previous files");
+  assert(ros.fs.exists("fresh.txt"), "Replacement file should be present");
+});
+
+await test("TAR importer accepts a normal nested file", async () => {
+  const files = await ros.libarchive.unpack(makeTar("./Documents/notes/readme.txt", "hello"));
+  assert(Object.keys(files).length === 1, "Expected exactly one file");
+  assert(new TextDecoder().decode(files["Documents/notes/readme.txt"]) === "hello", "File bytes differ");
+});
+
+await test("TAR importer rejects parent-directory traversal", async () => {
+  let rejected = false;
+  try { await ros.libarchive.unpack(makeTar("../outside.txt", "bad")); }
+  catch { rejected = true; }
+  assert(rejected, "Traversal path was accepted");
+});
+
+await test("TAR importer rejects absolute paths", async () => {
+  let rejected = false;
+  try { await ros.libarchive.unpack(makeTar("/etc/passwd", "bad")); }
+  catch { rejected = true; }
+  assert(rejected, "Absolute path was accepted");
+});
+
+await test("TAR importer rejects link entries", async () => {
+  let rejected = false;
+  try { await ros.libarchive.unpack(makeTar("Documents/link", "", "2")); }
+  catch { rejected = true; }
+  assert(rejected, "Symbolic-link entry was accepted");
+});
+
+await test("TAR importer verifies header checksums", async () => {
+  const archive = makeTar("Documents/check.txt", "data");
+  archive[0] ^= 1;
+  let rejected = false;
+  try { await ros.libarchive.unpack(archive); }
+  catch { rejected = true; }
+  assert(rejected, "Corrupt TAR header was accepted");
+});
+
+summary.textContent = passed + " passed, " + failed + " failed.";
+summary.className = failed ? "fail" : "pass";
