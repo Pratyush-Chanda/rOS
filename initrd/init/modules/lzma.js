@@ -1,25 +1,14 @@
-// lzma.js — rOS kernel module wrapper for gzip/xz decompression
-//
-// Previously this assumed a global `LZMA`/`pako` would already exist, but
-// nothing ever loaded those libraries — any .gz/.xz .rdi would throw
-// "library not loaded" the instant it was touched. gzip now lazy-loads the
-// real pako library from cdnjs on first use, same pattern as jszip.js.
-//
-// xz/lzma support is left as an explicit "not supported yet" error rather
-// than a fake fix: the real LZMA-JS library exposes an async,
-// worker/callback-based API (`new LZMA(path); lz.decompress(bytes, cb)`),
-// not the synchronous static `LZMA.decompress()` this module used to assume,
-// so wiring it up properly needs a worker script path and a callback-to-
-// promise wrapper, not just a CDN <script> include.
+// lzma.js — bounded gzip decompression for rOS.
+// XZ/LZMA is deliberately reported as unsupported until a decoder is integrated.
 
-console.log("[lzma] Initializing module...");
+console.log("[lzma] Initializing decompression module...");
 
 function loadScript(url) {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = url;
     script.onload = resolve;
-    script.onerror = () => reject(new Error(`Failed to load ${url}`));
+    script.onerror = () => reject(new Error("Failed to load decompression library"));
     document.head.appendChild(script);
   });
 }
@@ -27,26 +16,55 @@ function loadScript(url) {
 let pakoLoadPromise = null;
 function ensurePako() {
   if (typeof pako !== "undefined") return Promise.resolve();
-  pakoLoadPromise ??= loadScript("https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js");
+  if (!pakoLoadPromise) {
+    pakoLoadPromise = loadScript("https://cdnjs.cloudflare.com/ajax/libs/pako/2.1.0/pako.min.js")
+      .catch(error => {
+        pakoLoadPromise = null;
+        throw error;
+      });
+  }
   return pakoLoadPromise;
 }
 
 ros.lzma = {
-  // xz/.lzma decompression is not implemented yet — see note above.
   async decompress() {
-    throw new Error("xz/.lzma decompression isn't supported yet — only .zip and .gz rDiskettes can be mounted");
+    throw new Error("XZ/LZMA decompression is not supported by this build");
   },
 
-  // Decompress a gzip buffer into raw bytes using pako (lazy-loaded from CDN).
-  async decompressGzip(buffer) {
-    await ensurePako().catch(err => {
-      throw new Error(`Could not load gzip support: ${err.message}`);
-    });
-    if (typeof pako === "undefined" || !pako.ungzip) {
-      throw new Error("Pako (gzip) library not loaded");
+  async decompressGzip(buffer, maxOutputBytes = 256 * 1024 * 1024) {
+    await ensurePako();
+    if (typeof pako === "undefined" || typeof pako.Inflate !== "function") {
+      throw new Error("GZIP decoder is unavailable");
     }
-    return pako.ungzip(new Uint8Array(buffer));
+    if (!(buffer instanceof Uint8Array)) buffer = new Uint8Array(buffer);
+
+    const chunks = [];
+    let total = 0;
+    const inflater = new pako.Inflate();
+    inflater.onData = chunk => {
+      total += chunk.byteLength;
+      if (total > maxOutputBytes) {
+        throw new Error("GZIP data expands beyond the configured size limit");
+      }
+      chunks.push(chunk);
+    };
+
+    try {
+      inflater.push(buffer, true);
+    } catch (error) {
+      throw new Error("GZIP decompression failed: " + error.message);
+    }
+    if (inflater.err) throw new Error("GZIP decompression failed: " + inflater.msg);
+    if (!inflater.ended) throw new Error("GZIP stream did not finish correctly");
+
+    const output = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      output.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return output;
   }
 };
 
-console.log("[lzma] Ready");
+console.log("[lzma] Decompression module ready");
