@@ -56,14 +56,19 @@ Maintain dependency order. Do not introduce timing-based assumptions where expli
 | `lib/desktop/desktop.js` | Desktop icons, file browser, previews, app dock |
 | `lib/desktop/panel.js` | Panel, clock, taskbar, power menu |
 
-## 5. Manual smoke checks
+## 5. Browser logic checks
 
-There is no automated suite yet. For changes that affect the corresponding area, check:
+With the local HTTP server running, open `http://localhost:8000/tests/run.html`. The page exercises the INI parser, in-memory filesystem replacement, and bounded TAR archive handling. It reports individual passes and failures in the browser. This runner is not wired into CI and does not exercise the complete desktop interface.
+
+## 6. Manual smoke checks
+
+The browser logic runner does not replace interactive checks. For changes that affect the corresponding area, check:
 
 - The page starts from a local HTTP server.
 - Required modules load in the intended order.
 - The crash screen displays a useful message if a required module cannot load.
 - The desktop starts after the diskette flow completes.
+- Nested folders can be opened recursively from Home, Documents, and the desktop.
 - Windows open, move, resize, minimise, restore, maximise, and close.
 - Taskbar entries track window state.
 - Theme configuration and fallback styling work.
@@ -74,7 +79,7 @@ There is no automated suite yet. For changes that affect the corresponding area,
 
 Record browser/version and exact steps when reporting a failure.
 
-## 6. Change guidelines
+## 7. Change guidelines
 
 - Keep changes focused.
 - Update `docs/STATUS.md` when implemented behaviour changes.
