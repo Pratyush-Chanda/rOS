@@ -70,6 +70,7 @@ The browser logic runner does not replace interactive checks. For changes that a
 - The crash screen displays a useful message if a required module cannot load.
 - The desktop starts after the diskette flow completes.
 - Nested folders can be opened recursively from Home, Documents, and the desktop.
+- Desktop icons and file-browser rows can be focused and activated with Enter or Space.
 - Windows open, move, resize, minimise, restore, maximise, and close.
 - Taskbar entries track window state.
 - Theme configuration and fallback styling work.
