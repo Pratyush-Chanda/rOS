@@ -196,6 +196,16 @@ ros.windows = {
       ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title: safeTitle });
     };
 
+    win.restoreWindow = () => {
+      if (isClosing || isClosed || !isMinimized) return false;
+      isMinimized = false;
+      win.classList.remove("minimizing");
+      win.style.display = "";
+      win.style.zIndex = this.zIndex++;
+      ros.events?.emit("ros:window:restored", { id: win.dataset.winId, title: safeTitle });
+      return true;
+    };
+
     minBtn.addEventListener("click", () => {
       if (isMinimized || isClosing || isClosed) return;
       win.classList.add("minimizing");
@@ -247,11 +257,8 @@ ros.windows = {
 
   restore(id) {
     const win = this.windows.find(item => item.dataset.winId === id);
-    if (!win || win.dataset.closed === "1") return;
-    win.classList.remove("minimizing");
-    win.style.display = "";
-    win.style.zIndex = this.zIndex++;
-    ros.events?.emit("ros:window:restored", { id, title: win.querySelector(".ros-title")?.textContent });
+    if (!win) return false;
+    return win.restoreWindow?.() ?? false;
   },
 
   focus(id) {
