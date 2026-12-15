@@ -80,12 +80,27 @@ function showLoading(text = "Please wait") {
 }
 
 function showError(title, detail) {
-  document.getElementById("rd-card").innerHTML = `
-    <div class="rd-wordmark">rOS</div>
-    <h1 class="rd-heading">${title}</h1>
-    <p class="rd-body rd-error-text">${detail}</p>
-    <button class="rd-btn rd-btn-outlined" onclick="location.reload()">Restart</button>
-  `;
+  const card = document.getElementById("rd-card");
+  if (!card) return;
+
+  const wordmark = document.createElement("div");
+  wordmark.className = "rd-wordmark";
+  wordmark.textContent = "rOS";
+
+  const heading = document.createElement("h1");
+  heading.className = "rd-heading";
+  heading.textContent = String(title);
+
+  const body = document.createElement("p");
+  body.className = "rd-body rd-error-text";
+  body.textContent = String(detail);
+
+  const restart = document.createElement("button");
+  restart.className = "rd-btn rd-btn-outlined";
+  restart.textContent = "Restart";
+  restart.addEventListener("click", () => location.reload());
+
+  card.replaceChildren(wordmark, heading, body, restart);
 }
 
 function showCreationForm() {
