@@ -7,11 +7,12 @@ ros.windows = {
   zIndex: 100,
 
   open({ title = "App", content = "", width = 500, height = 350 }) {
+    const safeTitle = String(title ?? "App");
     const win = document.createElement("div");
     win.className = "ros-window";
     win.innerHTML = `
       <div class="ros-titlebar">
-        <span class="ros-title">${title}</span>
+        <span class="ros-title"></span>
         <div class="ros-controls">
           <button class="min">🗕</button>
           <button class="max">🗖</button>
@@ -29,6 +30,8 @@ ros.windows = {
       <div class="ros-resizer w"></div>
     `;
 
+    win.querySelector(".ros-title").textContent = safeTitle;
+
     Object.assign(win.style, {
       width: `${width}px`,
       height: `${height}px`,
@@ -42,7 +45,7 @@ ros.windows = {
     document.body.appendChild(win);
     this.windows.push(win);
     requestAnimationFrame(() => win.classList.add("open"));
-    ros.events?.emit("ros:window:opened", { id: win.dataset.winId, title });
+    ros.events?.emit("ros:window:opened", { id: win.dataset.winId, title: safeTitle });
 
     // Bring to front on click
     win.addEventListener("mousedown", () => {
@@ -117,7 +120,7 @@ ros.windows = {
       win.addEventListener("animationend", () => {
         win.style.display = "none";
         win.classList.remove("minimizing");
-        ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title });
+        ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title: safeTitle });
       }, { once: true });
     };
 
@@ -153,7 +156,7 @@ ros.windows = {
       win.addEventListener("animationend", () => {
         win.remove();
         this.windows = this.windows.filter(w => w !== win);
-        ros.events?.emit("ros:window:closed", { id: win.dataset.winId, title });
+        ros.events?.emit("ros:window:closed", { id: win.dataset.winId, title: safeTitle });
       }, { once: true });
     };
 
