@@ -55,6 +55,7 @@ Maintain dependency order. Do not introduce timing-based assumptions where expli
 | `initrd/init/modules/tauri.js` | Optional Tauri detection/window controls |
 | `lib/desktop/desktop.js` | Desktop icons, file browser, previews, app dock |
 | `lib/desktop/panel.js` | Panel, clock, taskbar, power menu |
+| `tests/run.html`, `tests/run.js` | Browser-side logic test runner |
 
 ## 5. Browser logic checks
 
