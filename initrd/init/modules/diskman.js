@@ -266,17 +266,36 @@ function buildHome(archive) {
   for (const folder of Object.values(HOME_FOLDERS)) home[folder] = Object.create(null);
 
   for (const path of Object.keys(archive)) {
-    const slash = path.indexOf("/");
-    if (slash === -1) continue;
-
-    const top = path.slice(0, slash);
-    const rest = path.slice(slash + 1);
+    const parts = path.split("/");
+    const top = parts.shift();
     if (!Object.prototype.hasOwnProperty.call(HOME_FOLDERS, top)) continue;
-    if (rest === ".placeholder" || rest === ".home.ini") continue;
+    if (parts.length === 0) continue;
+    if (parts.length === 1 && (parts[0] === ".placeholder" || parts[0] === ".home.ini")) continue;
 
-    const destination = HOME_FOLDERS[top];
-    home[destination][rest] = archive[path];
+    let directory = home[HOME_FOLDERS[top]];
+    for (let index = 0; index < parts.length - 1; index++) {
+      const segment = parts[index];
+      if (!Object.prototype.hasOwnProperty.call(directory, segment)) {
+        directory[segment] = Object.create(null);
+      } else if (
+        directory[segment] === null ||
+        typeof directory[segment] !== "object" ||
+        directory[segment] instanceof Uint8Array ||
+        directory[segment] instanceof ArrayBuffer ||
+        ArrayBuffer.isView(directory[segment])
+      ) {
+        throw new Error("Diskette contains conflicting file and folder paths");
+      }
+      directory = directory[segment];
+    }
+
+    const filename = parts[parts.length - 1];
+    if (Object.prototype.hasOwnProperty.call(directory, filename)) {
+      throw new Error("Diskette contains a duplicate home path");
+    }
+    directory[filename] = archive[path];
   }
+
   return home;
 }
 
