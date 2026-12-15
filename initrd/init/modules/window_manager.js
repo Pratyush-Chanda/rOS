@@ -6,184 +6,261 @@ ros.windows = {
   windows: [],
   zIndex: 100,
 
-  open({ title = "App", content = "", width = 500, height = 350 }) {
+  open({ title = "App", content = "", width = 500, height = 350 } = {}) {
     const safeTitle = String(title ?? "App");
+    const minWidth = 200;
+    const minHeight = 150;
+    const initialWidth = Number.isFinite(width) ? Math.max(minWidth, width) : 500;
+    const initialHeight = Number.isFinite(height) ? Math.max(minHeight, height) : 350;
+    const panelHeight = document.getElementById("top-panel")?.getBoundingClientRect().height || 0;
+
     const win = document.createElement("div");
     win.className = "ros-window";
-    win.innerHTML = `
-      <div class="ros-titlebar">
-        <span class="ros-title"></span>
-        <div class="ros-controls">
-          <button class="min">🗕</button>
-          <button class="max">🗖</button>
-          <button class="close">✕</button>
-        </div>
-      </div>
-      <div class="ros-content">${content}</div>
-      <div class="ros-resizer se"></div>
-      <div class="ros-resizer sw"></div>
-      <div class="ros-resizer ne"></div>
-      <div class="ros-resizer nw"></div>
-      <div class="ros-resizer n"></div>
-      <div class="ros-resizer s"></div>
-      <div class="ros-resizer e"></div>
-      <div class="ros-resizer w"></div>
-    `;
+    win.setAttribute("role", "dialog");
+    win.setAttribute("aria-label", safeTitle);
 
-    win.querySelector(".ros-title").textContent = safeTitle;
+    const titlebar = document.createElement("div");
+    titlebar.className = "ros-titlebar";
+    const titleNode = document.createElement("span");
+    titleNode.className = "ros-title";
+    titleNode.textContent = safeTitle;
 
+    const controls = document.createElement("div");
+    controls.className = "ros-controls";
+    const minBtn = document.createElement("button");
+    minBtn.className = "min";
+    minBtn.type = "button";
+    minBtn.textContent = "🗕";
+    minBtn.setAttribute("aria-label", "Minimise window");
+    const maxBtn = document.createElement("button");
+    maxBtn.className = "max";
+    maxBtn.type = "button";
+    maxBtn.textContent = "🗖";
+    maxBtn.setAttribute("aria-label", "Maximise or restore window");
+    const closeBtn = document.createElement("button");
+    closeBtn.className = "close";
+    closeBtn.type = "button";
+    closeBtn.textContent = "✕";
+    closeBtn.setAttribute("aria-label", "Close window");
+    controls.append(minBtn, maxBtn, closeBtn);
+    titlebar.append(titleNode, controls);
+
+    const contentNode = document.createElement("div");
+    contentNode.className = "ros-content";
+    if (typeof Node !== "undefined" && content instanceof Node) {
+      contentNode.append(content);
+    } else {
+      contentNode.innerHTML = String(content ?? "");
+    }
+
+    win.append(titlebar, contentNode);
+    for (const direction of ["se", "sw", "ne", "nw", "n", "s", "e", "w"]) {
+      const handle = document.createElement("div");
+      handle.className = "ros-resizer " + direction;
+      handle.setAttribute("aria-hidden", "true");
+      win.appendChild(handle);
+    }
+
+    const offset = this.windows.length * 30;
+    const left = Math.max(0, Math.min(100 + offset, Math.max(0, window.innerWidth - Math.min(initialWidth, 100))));
+    const top = Math.max(panelHeight, Math.min(100 + offset, Math.max(panelHeight, window.innerHeight - 80)));
     Object.assign(win.style, {
-      width: `${width}px`,
-      height: `${height}px`,
-      left: `${100 + this.windows.length * 30}px`,
-      top: `${100 + this.windows.length * 30}px`,
+      width: initialWidth + "px",
+      height: initialHeight + "px",
+      left: left + "px",
+      top: top + "px",
       zIndex: this.zIndex++
     });
 
-    win.dataset.winId = ros.nanoid ? ros.nanoid(8) : `w${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
-
+    win.dataset.winId = ros.nanoid ? ros.nanoid(8) : "w" + Date.now() + Math.random().toString(36).slice(2, 8);
     document.body.appendChild(win);
     this.windows.push(win);
     requestAnimationFrame(() => win.classList.add("open"));
     ros.events?.emit("ros:window:opened", { id: win.dataset.winId, title: safeTitle });
 
-    // Bring to front on click
-    win.addEventListener("mousedown", () => {
-      win.style.zIndex = this.zIndex++;
-    });
+    let dragState = null;
+    let resizeState = null;
+    let isMinimized = false;
+    let isMaximized = false;
+    let isClosing = false;
+    let isClosed = false;
+    let previousState = null;
 
-    // Drag logic — fixed: use add/removeEventListener so windows don't stomp each other
-    const bar = win.querySelector(".ros-titlebar");
-    let isDragging = false, dx = 0, dy = 0;
-
-    const onDragMove = e => {
-      if (!isDragging) return;
-      win.style.left = `${e.clientX - dx}px`;
-      win.style.top  = `${e.clientY - dy}px`;
-    };
-    const onDragUp = () => {
-      isDragging = false;
-      document.removeEventListener("mousemove", onDragMove);
-      document.removeEventListener("mouseup",   onDragUp);
+    const removePointerListeners = () => {
+      document.removeEventListener("pointermove", onPointerMove);
+      document.removeEventListener("pointerup", onPointerUp);
+      document.removeEventListener("pointercancel", onPointerUp);
     };
 
-    bar.addEventListener("mousedown", e => {
-      // Don't start drag when clicking control buttons
-      if (e.target.closest(".ros-controls")) return;
-      isDragging = true;
-      dx = e.clientX - win.offsetLeft;
-      dy = e.clientY - win.offsetTop;
-      document.addEventListener("mousemove", onDragMove);
-      document.addEventListener("mouseup",   onDragUp);
+    const onPointerMove = event => {
+      if (dragState && event.pointerId === dragState.pointerId) {
+        const x = event.clientX - dragState.offsetX;
+        const y = event.clientY - dragState.offsetY;
+        const maxLeft = Math.max(0, window.innerWidth - Math.min(win.offsetWidth, 80));
+        const maxTop = Math.max(panelHeight, window.innerHeight - 40);
+        win.style.left = Math.max(0, Math.min(maxLeft, x)) + "px";
+        win.style.top = Math.max(panelHeight, Math.min(maxTop, y)) + "px";
+      } else if (resizeState && event.pointerId === resizeState.pointerId) {
+        const dx = event.clientX - resizeState.startX;
+        const dy = event.clientY - resizeState.startY;
+        const dir = resizeState.direction;
+        let nextWidth = resizeState.width;
+        let nextHeight = resizeState.height;
+        let nextLeft = resizeState.left;
+        let nextTop = resizeState.top;
+
+        if (dir.includes("e")) {
+          const maxWidth = Math.max(minWidth, window.innerWidth - resizeState.left);
+          nextWidth = Math.max(minWidth, Math.min(maxWidth, resizeState.width + dx));
+        }
+        if (dir.includes("s")) {
+          const maxHeight = Math.max(minHeight, window.innerHeight - resizeState.top);
+          nextHeight = Math.max(minHeight, Math.min(maxHeight, resizeState.height + dy));
+        }
+        if (dir.includes("w")) {
+          const maxWidth = Math.max(minWidth, resizeState.left + resizeState.width);
+          nextWidth = Math.max(minWidth, Math.min(maxWidth, resizeState.width - dx));
+          nextLeft = resizeState.left + resizeState.width - nextWidth;
+        }
+        if (dir.includes("n")) {
+          const maxHeight = Math.max(minHeight, resizeState.top + resizeState.height - panelHeight);
+          nextHeight = Math.max(minHeight, Math.min(maxHeight, resizeState.height - dy));
+          nextTop = resizeState.top + resizeState.height - nextHeight;
+        }
+        Object.assign(win.style, {
+          width: nextWidth + "px",
+          height: nextHeight + "px",
+          left: nextLeft + "px",
+          top: nextTop + "px"
+        });
+      }
+    };
+
+    const onPointerUp = event => {
+      if ((dragState && event.pointerId === dragState.pointerId) ||
+          (resizeState && event.pointerId === resizeState.pointerId)) {
+        dragState = null;
+        resizeState = null;
+        removePointerListeners();
+      }
+    };
+
+    const beginPointerTracking = () => {
+      document.addEventListener("pointermove", onPointerMove);
+      document.addEventListener("pointerup", onPointerUp);
+      document.addEventListener("pointercancel", onPointerUp);
+    };
+
+    win.addEventListener("pointerdown", () => {
+      if (!isClosed) win.style.zIndex = this.zIndex++;
     });
 
-    // Resize logic
+    titlebar.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || event.target.closest(".ros-controls") || isMinimized || isClosing || isClosed) return;
+      event.preventDefault();
+      dragState = {
+        pointerId: event.pointerId,
+        offsetX: event.clientX - win.offsetLeft,
+        offsetY: event.clientY - win.offsetTop
+      };
+      beginPointerTracking();
+    });
+
     win.querySelectorAll(".ros-resizer").forEach(handle => {
-      handle.addEventListener("mousedown", e => {
-        e.preventDefault();
-        const dir       = handle.classList[1];
-        const startX    = e.clientX;
-        const startY    = e.clientY;
-        const startW    = parseInt(getComputedStyle(win).width,  10);
-        const startH    = parseInt(getComputedStyle(win).height, 10);
-        const startLeft = win.offsetLeft;
-        const startTop  = win.offsetTop;
-
-        const onResizeMove = e => {
-          if (dir.includes("e")) win.style.width  = `${startW + (e.clientX - startX)}px`;
-          if (dir.includes("s")) win.style.height = `${startH + (e.clientY - startY)}px`;
-          if (dir.includes("w")) {
-            win.style.width = `${startW - (e.clientX - startX)}px`;
-            win.style.left  = `${startLeft + (e.clientX - startX)}px`;
-          }
-          if (dir.includes("n")) {
-            win.style.height = `${startH - (e.clientY - startY)}px`;
-            win.style.top    = `${startTop + (e.clientY - startY)}px`;
-          }
+      handle.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || isMinimized || isClosing || isClosed) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const direction = Array.from(handle.classList).find(name =>
+          ["se", "sw", "ne", "nw", "n", "s", "e", "w"].includes(name));
+        const rect = win.getBoundingClientRect();
+        resizeState = {
+          pointerId: event.pointerId,
+          direction,
+          startX: event.clientX,
+          startY: event.clientY,
+          width: rect.width,
+          height: rect.height,
+          left: win.offsetLeft,
+          top: win.offsetTop
         };
-        const onResizeUp = () => {
-          document.removeEventListener("mousemove", onResizeMove);
-          document.removeEventListener("mouseup",   onResizeUp);
-        };
-
-        document.addEventListener("mousemove", onResizeMove);
-        document.addEventListener("mouseup",   onResizeUp);
+        beginPointerTracking();
       });
     });
 
-    const [minBtn, maxBtn, closeBtn] = win.querySelectorAll(".ros-controls button");
-    let isMaximized = false;
-    let prevState   = {};
-
-    minBtn.onclick = () => {
-      win.classList.add("minimizing");
-      win.addEventListener("animationend", () => {
-        win.style.display = "none";
-        win.classList.remove("minimizing");
-        ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title: safeTitle });
-      }, { once: true });
+    const completeMinimize = () => {
+      if (isMinimized || isClosing || isClosed) return;
+      isMinimized = true;
+      win.classList.remove("minimizing");
+      win.style.display = "none";
+      ros.events?.emit("ros:window:minimized", { id: win.dataset.winId, title: safeTitle });
     };
 
-    maxBtn.onclick = () => {
+    minBtn.addEventListener("click", () => {
+      if (isMinimized || isClosing || isClosed) return;
+      win.classList.add("minimizing");
+      win.addEventListener("animationend", completeMinimize, { once: true });
+      setTimeout(completeMinimize, 250);
+    });
+
+    maxBtn.addEventListener("click", () => {
+      if (isMinimized || isClosing || isClosed) return;
       win.classList.add("transitioning");
       if (!isMaximized) {
-        prevState = { left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height };
-        // Previously this went straight to top:0/100vh, which put the
-        // window's top edge directly under the panel's higher z-index —
-        // visually clipping under it instead of stopping above it.
-        // Measure the actual panel height at click time (not hardcoded)
-        // so this stays correct if the panel's height ever changes; if
-        // panel.js isn't running at all (no #top-panel in the DOM), there's
-        // nothing to leave room for, so it maximizes fully as before.
-        const panelEl = document.getElementById("top-panel");
-        const panelHeight = panelEl ? panelEl.getBoundingClientRect().height : 0;
-        Object.assign(win.style, {
-          left:   "0px",
-          top:    `${panelHeight}px`,
-          width:  "100vw",
-          height: `calc(100vh - ${panelHeight}px)`
-        });
+        previousState = { left: win.style.left, top: win.style.top, width: win.style.width, height: win.style.height };
+        const currentPanel = document.getElementById("top-panel");
+        const topInset = currentPanel ? currentPanel.getBoundingClientRect().height : 0;
+        Object.assign(win.style, { left: "0px", top: topInset + "px", width: "100vw", height: "calc(100vh - " + topInset + "px)" });
         isMaximized = true;
-      } else {
-        Object.assign(win.style, prevState);
+      } else if (previousState) {
+        Object.assign(win.style, previousState);
         isMaximized = false;
       }
       win.addEventListener("transitionend", () => win.classList.remove("transitioning"), { once: true });
+    });
+
+    const finalizeClose = () => {
+      if (isClosed) return;
+      isClosed = true;
+      removePointerListeners();
+      dragState = null;
+      resizeState = null;
+      const objectUrl = win.dataset.objectUrl;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      win.remove();
+      this.windows = this.windows.filter(item => item !== win);
+      ros.events?.emit("ros:window:closed", { id: win.dataset.winId, title: safeTitle });
     };
 
-    closeBtn.onclick = () => {
+    closeBtn.addEventListener("click", () => {
+      if (isClosing || isClosed) return;
+      isClosing = true;
+      win.classList.remove("minimizing");
+      win.style.display = "";
       win.classList.add("closing");
-      win.addEventListener("animationend", () => {
-        win.remove();
-        this.windows = this.windows.filter(w => w !== win);
-        ros.events?.emit("ros:window:closed", { id: win.dataset.winId, title: safeTitle });
-      }, { once: true });
-    };
+      win.addEventListener("animationend", finalizeClose, { once: true });
+      setTimeout(finalizeClose, 250);
+    });
 
-    // Previously nothing was returned, so a caller had no way to reach back
-    // into the window it just opened (e.g. to wire up click handlers on
-    // custom content) without re-querying the whole document for it.
     return win;
   },
 
-  // Previously the only way to affect a window after creation was to click
-  // its DOM buttons directly — nothing else in rOS (apps.js, panel.js) had
-  // a programmatic way to restore, focus, or close a window it opened.
   restore(id) {
-    const win = this.windows.find(w => w.dataset.winId === id);
-    if (!win) return;
+    const win = this.windows.find(item => item.dataset.winId === id);
+    if (!win || win.dataset.closed === "1") return;
+    win.classList.remove("minimizing");
     win.style.display = "";
     win.style.zIndex = this.zIndex++;
     ros.events?.emit("ros:window:restored", { id, title: win.querySelector(".ros-title")?.textContent });
   },
 
   focus(id) {
-    const win = this.windows.find(w => w.dataset.winId === id);
+    const win = this.windows.find(item => item.dataset.winId === id);
     if (win) win.style.zIndex = this.zIndex++;
   },
 
   close(id) {
-    const win = this.windows.find(w => w.dataset.winId === id);
+    const win = this.windows.find(item => item.dataset.winId === id);
     win?.querySelector(".ros-controls .close")?.click();
   }
 };
