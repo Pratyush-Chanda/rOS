@@ -24,22 +24,23 @@ Do not install or execute untrusted third-party JavaScript through this mechanis
 
 ### HTML injection
 
-The window manager accepts HTML content and writes it into the window using `innerHTML`. Titles are also interpolated into HTML. Any untrusted value passed into those fields may become an injection risk.
+The window manager now builds its window chrome with DOM nodes and assigns titles through `textContent`. The desktop file browser also creates rows and labels with text nodes, and diskette loading/error messages use text nodes.
 
-Use DOM APIs and `textContent` for ordinary text. If rich HTML is genuinely required, use a maintained sanitizer with a deliberately narrow allowlist. Do not treat filename escaping in one caller as a guarantee that all callers are safe.
-
-Review other dynamic HTML paths, including diskette error displays and any future app-provided content.
+The window manager still accepts a string `content` value and inserts it as HTML for built-in application windows. This is currently a trusted-code interface only. Do not pass archive names, file contents, or other untrusted data into that HTML string. For ordinary text, use DOM APIs and `textContent`; for rich content, use a maintained sanitizer with a deliberately narrow allowlist.
 
 ### Imported archive files
 
-Treat `.rdi` files and their entries as untrusted. Before extracting or using entries:
+Treat `.rdi` files and their entries as untrusted. The current importer now performs these checks:
 
-- Reject absolute paths, `..` traversal, drive prefixes, null bytes, and unexpected separators.
-- Reject unsupported entry types and symlinks unless a future format explicitly supports them safely.
-- Enforce compressed size, expanded size, entry count, and per-entry limits.
-- Avoid unbounded allocation or recursive processing.
-- Define handling for duplicate paths and reserved internal files.
-- Do not allow archive entries to overwrite application code or configuration outside the user's data area.
+- Reject absolute paths, `..` traversal, drive-qualified paths, null bytes, backslashes, control characters, and malformed path components.
+- Reject reserved object-property path components and duplicate/conflicting file paths.
+- Enforce a 128 MiB input limit, 256 MiB total expanded limit, 64 MiB per-file limit, 4,096-entry limit, and path depth/length limits.
+- Verify TAR header checksums and bounds-check TAR entry offsets and sizes.
+- Reject TAR links, devices, and unsupported extension records; ZIP symbolic links are rejected when their Unix mode metadata identifies them.
+- Bound GZIP output while it is decompressed.
+- Treat directory entries as structure only; file data is returned in a prototype-safe file map.
+
+The current parser supports ZIP, USTAR/POSIX TAR, and gzip-compressed TAR. XZ is explicitly unsupported, and 7z is not enabled in the default module list. These checks need real-browser testing with archives from multiple tools and malformed test fixtures. Do not treat them as a security certification.
 
 ### Browser storage
 
