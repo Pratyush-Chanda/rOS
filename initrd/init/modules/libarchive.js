@@ -133,8 +133,10 @@ function parseTar(buffer) {
   const files = createFileMap();
   const state = { count: 0, totalBytes: 0 };
   let offset = 0;
+  let headersSeen = 0;
 
   while (offset + 512 <= bytes.length) {
+    if (++headersSeen > ARCHIVE_LIMITS.entries) throw new Error("TAR contains too many entries");
     const header = bytes.subarray(offset, offset + 512);
     if (header.every(value => value === 0)) break;
 
@@ -166,9 +168,8 @@ function parseTar(buffer) {
     } else if (type === "5") {
       if (size !== 0) throw new Error("TAR directory entry unexpectedly contains data");
       // Directories are represented implicitly by their contained files.
-      if (rawPath.includes("..") || rawPath.startsWith("/") || rawPath.includes("\\")) {
-        throw new Error("TAR contains an unsafe directory path");
-      }
+      const directoryPath = rawPath.endsWith("/") ? rawPath.slice(0, -1) : rawPath;
+      normaliseArchivePath(directoryPath);
     } else {
       throw new Error("Unsupported TAR entry type: " + type);
     }
@@ -188,11 +189,20 @@ function validateZipMetadata(archive) {
   const paths = new Set();
   for (const name of names) {
     const entry = archive.files[name];
-    if (entry.dir) continue;
     const originalName = entry.unsafeOriginalName || name;
-    const safePath = normaliseArchivePath(originalName);
+    const pathForValidation = entry.dir && originalName.endsWith("/")
+      ? originalName.slice(0, -1) : originalName;
+    const safePath = normaliseArchivePath(pathForValidation);
     if (paths.has(safePath)) throw new Error("Archive contains duplicate paths");
     paths.add(safePath);
+
+    if (entry.dir) continue;
+    const permissions = entry.unixPermissions;
+    const mode = typeof permissions === "number" ? permissions
+      : (typeof permissions === "string" ? Number.parseInt(permissions, 8) : 0);
+    if (Number.isFinite(mode) && (mode & 0o170000) === 0o120000) {
+      throw new Error("ZIP symbolic links are not supported");
+    }
 
     const size = entry._data && entry._data.uncompressedSize;
     if (!Number.isSafeInteger(size) || size < 0) {
