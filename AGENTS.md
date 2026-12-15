@@ -51,9 +51,6 @@ Keep these responsibilities separate:
 
 The browser must never receive host root credentials, unrestricted shell access, or an API that accepts arbitrary host commands. Do not place host secrets in frontend code, static assets, local storage, or browser-visible configuration.
 
-The current project is not based on CasaOS source code. Do not copy CasaOS implementation, branding, UI assets, or documentation. General ideas in the self-hosted application-platform category are not project-specific code.
-
-SAND and WEMU are separate projects. Do not introduce dependencies on either project or describe them as components of rOS.
 
 ## 5. Security requirements
 
