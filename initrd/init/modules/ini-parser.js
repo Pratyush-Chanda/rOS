@@ -12,7 +12,7 @@ ros["ini-parser"] = {
     if (iniText.length > 1024 * 1024) throw new Error("INI file exceeds the 1 MiB size limit");
 
     const result = createConfigObject();
-    const lines = iniText.split(/\\r?\\n/);
+    const lines = iniText.split(/\r?\n/);
     let section = null;
 
     for (const line of lines) {
@@ -21,7 +21,7 @@ ros["ini-parser"] = {
 
       if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
         section = trimmed.slice(1, -1).trim();
-        if (!section || /[\\u0000-\\u001f\\u007f]/.test(section)) {
+        if (!section || /[\u0000-\u001f\u007f]/.test(section)) {
           throw new Error("Invalid INI section name");
         }
         if (!Object.prototype.hasOwnProperty.call(result, section)) result[section] = createConfigObject();
@@ -32,7 +32,7 @@ ros["ini-parser"] = {
       if (separator <= 0) throw new Error("Invalid INI assignment");
       const key = trimmed.slice(0, separator).trim();
       const value = trimmed.slice(separator + 1).trim();
-      if (!key || /[\\u0000-\\u001f\\u007f]/.test(key)) throw new Error("Invalid INI key");
+      if (!key || /[\u0000-\u001f\u007f]/.test(key)) throw new Error("Invalid INI key");
 
       const target = section === null ? result : result[section];
       target[key] = value;
