@@ -2,6 +2,13 @@
 
 console.log("[rDiskette] Preparing user disk manager");
 
+const DISKETTE_LIMITS = Object.freeze({
+  fileBytes: 128 * 1024 * 1024 + 64,
+  wallpaperBytes: 10 * 1024 * 1024,
+  usernameLength: 64,
+  passwordMinimum: 8
+});
+
 // Sentinel used to distinguish "user cancelled the password prompt" from an
 // actual mount failure, so the caller can quietly reset instead of showing
 // an error screen.
@@ -28,6 +35,9 @@ async function startDiskManager() {
   await waitForModule("ini-parser");
   await waitForModule("crypto");
 
+  // Re-entry is used after cancelling an import or returning from creation.
+  // Remove the previous loader instead of leaving duplicate controls behind.
+  document.getElementById("rdiskette-loader")?.remove();
   injectStyles();
 
   const container = document.createElement("div");
@@ -37,7 +47,6 @@ async function startDiskManager() {
     <div class="rd-bloom rd-bloom-2"></div>
     <div class="rd-bloom rd-bloom-3"></div>
     <div class="rd-bloom rd-bloom-4"></div>
-
     <div class="rd-card" id="rd-card">
       <div class="rd-wordmark">rOS</div>
       <h1 class="rd-heading">Welcome</h1>
@@ -51,32 +60,47 @@ async function startDiskManager() {
   `;
   document.body.appendChild(container);
 
-  document.getElementById("rdi-file").addEventListener("change", async e => {
-    const file = e.target.files[0];
+  document.getElementById("rdi-file").addEventListener("change", async event => {
+    const file = event.target.files?.[0];
     if (!file) return;
+
+    if (!Number.isFinite(file.size) || file.size > DISKETTE_LIMITS.fileBytes) {
+      showError("Diskette too large", "The selected file exceeds the rOS diskette size limit.");
+      return;
+    }
+
     showLoading("Mounting rDiskette");
     try {
       await mountDiskette(file);
       startLoginManager();
-    } catch (err) {
-      if (err instanceof MountCancelled) {
-        document.getElementById("rdiskette-loader").remove();
+    } catch (error) {
+      if (error instanceof MountCancelled) {
         startDiskManager();
         return;
       }
-      showError("Mount failed", err.message);
+      showError("Mount failed", error instanceof Error ? error.message : "Unknown import error");
     }
   });
 
   document.getElementById("create-new").addEventListener("click", showCreationForm);
 }
 
-function showLoading(text = "Please wait") {
-  document.getElementById("rd-card").innerHTML = `
-    <div class="rd-wordmark">rOS</div>
-    <div class="rd-spinner"></div>
-    <p class="rd-body">${text}</p>
-  `;
+function showLoading(message = "Please wait") {
+  const card = document.getElementById("rd-card");
+  if (!card) return;
+
+  const wordmark = document.createElement("div");
+  wordmark.className = "rd-wordmark";
+  wordmark.textContent = "rOS";
+
+  const spinner = document.createElement("div");
+  spinner.className = "rd-spinner";
+
+  const body = document.createElement("p");
+  body.className = "rd-body";
+  body.textContent = String(message);
+
+  card.replaceChildren(wordmark, spinner, body);
 }
 
 function showError(title, detail) {
@@ -148,9 +172,10 @@ function showCreationForm() {
   `;
 
   document.getElementById("back-btn").onclick = () => {
-    document.getElementById("rdiskette-loader").remove();
     startDiskManager();
   };
+
+
 
   document.getElementById("submit-btn").onclick = async () => {
     const username  = document.getElementById("f-username").value.trim();
@@ -160,8 +185,14 @@ function showCreationForm() {
     const showHome  = document.getElementById("f-showHome").checked;
     const showDocs  = document.getElementById("f-showDocs").checked;
 
-    if (!username) { document.getElementById("f-username").focus(); return; }
-    if (!password) { document.getElementById("f-password").focus(); return; }
+    if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\\u0000-\\u001f\\u007f=]/.test(username)) {
+      showError("Invalid username", "Use a username of 1–64 characters without control characters or '='.");
+      return;
+    }
+    if (password.length < DISKETTE_LIMITS.passwordMinimum) {
+      showError("Password too short", "Choose a password with at least 8 characters.");
+      return;
+    }
 
     const wallpaperInput = document.getElementById("f-wallpaper");
     const wallpaperFile  = wallpaperInput.files[0] || null;
@@ -175,21 +206,32 @@ function showCreationForm() {
       `showDocs=${showDocs ? 1 : 0}`
     ];
 
-    const files = {
+    const files = Object.create(null);
+    Object.assign(files, {
       "user.ini":               new TextEncoder().encode(`username=${username}`),
       "Documents/.placeholder": new Uint8Array(),
       "Downloads/.placeholder": new Uint8Array(),
       "Photos/.placeholder":    new Uint8Array(),
       "Videos/.placeholder":    new Uint8Array(),
       ".config/.placeholder":   new Uint8Array()
-    };
+    });
 
     try {
       if (wallpaperFile) {
-        const ext        = (wallpaperFile.name.split(".").pop() || "img").toLowerCase();
-        const wallpaperPath = `System/wallpaper.${ext}`;
+        const extensionByType = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/webp": "webp",
+          "image/gif": "gif"
+        };
+        const ext = extensionByType[wallpaperFile.type];
+        if (!ext) throw new Error("Wallpaper must be a PNG, JPEG, WebP, or GIF image.");
+        if (wallpaperFile.size > DISKETTE_LIMITS.wallpaperBytes) {
+          throw new Error("Wallpaper exceeds the 10 MiB size limit.");
+        }
+        const wallpaperPath = "System/wallpaper." + ext;
         files[wallpaperPath] = new Uint8Array(await wallpaperFile.arrayBuffer());
-        homeIniLines.push(`wallpaper=${wallpaperPath}`);
+        homeIniLines.push("wallpaper=" + wallpaperPath);
       }
       files["Desktop/.home.ini"] = new TextEncoder().encode(homeIniLines.join("\n"));
 
@@ -200,7 +242,8 @@ function showCreationForm() {
       const a    = document.createElement("a");
       const url  = URL.createObjectURL(file);
       a.href     = url;
-      a.download = `${username}.rdi`;
+      const downloadName = username.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) || "user";
+      a.download = downloadName + ".rdi";
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 2000);
 
@@ -219,26 +262,32 @@ function showCreationForm() {
 const HOME_FOLDERS = { Desktop: "Desktop", Documents: "Documents", Downloads: "Downloads", Photos: "Photos", Videos: "Videos", ".config": "Config" };
 
 function buildHome(archive) {
-  const home = {};
-  for (const key in HOME_FOLDERS) home[HOME_FOLDERS[key]] = {};
+  const home = Object.create(null);
+  for (const folder of Object.values(HOME_FOLDERS)) home[folder] = Object.create(null);
 
-  for (const path in archive) {
+  for (const path of Object.keys(archive)) {
     const slash = path.indexOf("/");
-    if (slash === -1) continue; // top-level file (e.g. user.ini), not part of a home folder
-    const top  = path.slice(0, slash);
+    if (slash === -1) continue;
+
+    const top = path.slice(0, slash);
     const rest = path.slice(slash + 1);
-    const dest = HOME_FOLDERS[top];
-    if (!dest) continue;
-    if (rest === ".placeholder" || rest === ".home.ini") continue; // internal bookkeeping, not user content
-    home[dest][rest] = archive[path];
+    if (!Object.prototype.hasOwnProperty.call(HOME_FOLDERS, top)) continue;
+    if (rest === ".placeholder" || rest === ".home.ini") continue;
+
+    const destination = HOME_FOLDERS[top];
+    home[destination][rest] = archive[path];
   }
   return home;
 }
 
 async function mountDiskette(file, knownPassword = null) {
-  const rawBuffer = await file.arrayBuffer();
+  if (!file || !Number.isFinite(file.size) || file.size > DISKETTE_LIMITS.fileBytes) {
+    throw new Error("Diskette is missing or exceeds the maximum file size.");
+  }
 
+  const rawBuffer = await file.arrayBuffer();
   let archiveBytes;
+
   if (ros.crypto.isEncrypted(rawBuffer)) {
     const password = knownPassword ?? prompt("Enter your rDiskette password:");
     if (password === null) throw new MountCancelled();
@@ -248,30 +297,56 @@ async function mountDiskette(file, knownPassword = null) {
   }
 
   const archive = await ros.libarchive.unpack(archiveBytes);
+  if (!Object.prototype.hasOwnProperty.call(archive, "user.ini")) {
+    throw new Error("Missing user.ini — invalid rDiskette");
+  }
 
-  if (!archive["user.ini"]) throw new Error("Missing user.ini — invalid rDiskette");
+  const userIni = archive["user.ini"];
+  if (!(userIni instanceof Uint8Array)) throw new Error("Invalid user.ini entry");
+  const userConf = ros["ini-parser"].parse(new TextDecoder("utf-8", { fatal: true }).decode(userIni));
+  const username = typeof userConf.username === "string" ? userConf.username.trim() : "Guest";
+  if (!username || username.length > DISKETTE_LIMITS.usernameLength || /[\\u0000-\\u001f\\u007f]/.test(username)) {
+    throw new Error("Diskette contains an invalid username");
+  }
 
-  const userConf = ros["ini-parser"].parse(new TextDecoder().decode(archive["user.ini"]));
-  const home     = buildHome(archive);
+  let storedSettings = Object.create(null);
+  if (archive["Desktop/.home.ini"]) {
+    const settingsBytes = archive["Desktop/.home.ini"];
+    if (!(settingsBytes instanceof Uint8Array)) throw new Error("Invalid desktop settings entry");
+    storedSettings = ros["ini-parser"].parse(new TextDecoder("utf-8", { fatal: true }).decode(settingsBytes));
+  }
 
-  ros.user = {
-    name:            userConf.username || "Guest",
-    config:          archive,
-    desktopSettings: {},
-    home
+  const desktopSettings = Object.create(null);
+  desktopSettings.iconSize = ["small", "medium", "large"].includes(storedSettings.iconSize)
+    ? storedSettings.iconSize : "medium";
+  desktopSettings.showTrash = storedSettings.showTrash === "0" ? "0" : "1";
+  desktopSettings.showHome = storedSettings.showHome === "0" ? "0" : "1";
+  desktopSettings.showDocs = storedSettings.showDocs === "0" ? "0" : "1";
+
+  if (typeof storedSettings.wallpaper === "string" &&
+      /^System\\/wallpaper\\.(png|jpg|jpeg|webp|gif)$/i.test(storedSettings.wallpaper) &&
+      Object.prototype.hasOwnProperty.call(archive, storedSettings.wallpaper)) {
+    desktopSettings.wallpaper = storedSettings.wallpaper;
+  }
+
+  const nextUser = {
+    name: username,
+    config: archive,
+    desktopSettings,
+    home: buildHome(archive)
   };
 
-  if (archive["Desktop/.home.ini"]) {
-    ros.user.desktopSettings = ros["ini-parser"].parse(
-      new TextDecoder().decode(archive["Desktop/.home.ini"])
-    );
-  }
+  // Build the replacement filesystem before committing the new user session.
+  // This prevents stale entries from a previously mounted diskette surviving.
+  const nextFiles = Object.create(null);
+  for (const path of Object.keys(archive)) nextFiles[path] = archive[path];
 
-  // Bridge the mounted disk into ros.fs so ros.shell (`ls`, etc.) actually
-  // sees the user's files instead of always reading an empty in-memory store.
-  if (ros.fs) {
-    for (const path in archive) ros.fs.write(path, archive[path]);
+  if (ros.fs?.replaceAll) {
+    ros.fs.replaceAll(nextFiles);
+  } else if (ros.fs) {
+    ros.fs.files = nextFiles;
   }
+  ros.user = nextUser;
 
   console.log("[rDiskette] Mounted for user:", ros.user.name);
 }
