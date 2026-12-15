@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>rOS browser logic tests</title>
+  <style>
+    body { margin: 2rem auto; padding: 0 1rem; max-width: 760px; background: #111; color: #eee; font: 16px/1.5 system-ui, sans-serif; }
+    h1 { font-size: 1.6rem; }
+    li { margin: .55rem 0; }
+    .pass { color: #72d69a; }
+    .fail { color: #ff8888; }
+    #summary { margin-top: 1.5rem; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>rOS browser logic tests</h1>
+  <p>These checks exercise browser-side utility modules. They do not replace interactive desktop testing.</p>
+  <ol id="results"></ol>
+  <p id="summary">Running tests…</p>
+  <script type="module" src="./run.js"></script>
+</body>
+</html>
