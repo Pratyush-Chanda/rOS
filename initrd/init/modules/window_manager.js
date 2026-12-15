@@ -84,6 +84,7 @@ ros.windows = {
     let isMaximized = false;
     let isClosing = false;
     let isClosed = false;
+    let minimizeTimer = null;
     let previousState = null;
 
     const removePointerListeners = () => {
@@ -189,6 +190,11 @@ ros.windows = {
     });
 
     const completeMinimize = () => {
+      if (minimizeTimer !== null) {
+        clearTimeout(minimizeTimer);
+        minimizeTimer = null;
+      }
+      win.removeEventListener("animationend", completeMinimize);
       if (isMinimized || isClosing || isClosed) return;
       isMinimized = true;
       win.classList.remove("minimizing");
@@ -197,7 +203,12 @@ ros.windows = {
     };
 
     win.restoreWindow = () => {
-      if (isClosing || isClosed || !isMinimized) return false;
+      if (isClosing || isClosed || (!isMinimized && !win.classList.contains("minimizing"))) return false;
+      if (minimizeTimer !== null) {
+        clearTimeout(minimizeTimer);
+        minimizeTimer = null;
+      }
+      win.removeEventListener("animationend", completeMinimize);
       isMinimized = false;
       win.classList.remove("minimizing");
       win.style.display = "";
@@ -210,7 +221,7 @@ ros.windows = {
       if (isMinimized || isClosing || isClosed) return;
       win.classList.add("minimizing");
       win.addEventListener("animationend", completeMinimize, { once: true });
-      setTimeout(completeMinimize, 250);
+      minimizeTimer = setTimeout(completeMinimize, 250);
     });
 
     maxBtn.addEventListener("click", () => {
@@ -245,6 +256,11 @@ ros.windows = {
     closeBtn.addEventListener("click", () => {
       if (isClosing || isClosed) return;
       isClosing = true;
+      if (minimizeTimer !== null) {
+        clearTimeout(minimizeTimer);
+        minimizeTimer = null;
+      }
+      win.removeEventListener("animationend", completeMinimize);
       win.classList.remove("minimizing");
       win.style.display = "";
       win.classList.add("closing");
