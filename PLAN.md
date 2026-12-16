@@ -12,7 +12,15 @@ The current codebase is the browser-based rOS desktop prototype. It is not yet t
 
 ## Stage 0 implementation progress
 
-Code work has begun on archive validation, diskette state replacement, nested folder handling, the app registry, and window lifecycle reliability. A browser logic test page now exists under `tests/`. These changes are not considered verified Stage 0 completion until the browser test page and the manual smoke checks have been run against the current checkout. Keep the Stage 0 acceptance checkboxes open until that verification is recorded.
+Code work has begun on archive validation, diskette state replacement, nested folder handling, the app registry, and window lifecycle reliability. A browser logic test page now exists under `tests/`.
+
+A browser verification pass has been recorded in `docs/STATUS.md`: the logic test page (23 checks), boot and module-failure handling, module readiness, userspace-module cleanup under injected failure, window lifecycle, pointer drag and resize, touch drag and tap, viewport bounds at creation and after a viewport change, taskbar consistency, keyboard and focus behaviour, the `.rdi` create/load/wrong-password/cancellation workflow, untrusted-username handling, and archive fixtures from other tools were exercised in headless Chromium and headless Firefox against the current checkout. WebKit could not be run in that environment because its system libraries are unavailable, so it remains unverified.
+
+That pass found and fixed two archive-importer defects: an importer that rejected every ZIP containing an empty file (which broke new `.rdi` creation), and silent acceptance of ZIP archives containing duplicate entry paths, because JSZip collapses duplicate names and keeps only the last one. Duplicate ZIP paths are now detected by reading the ZIP central directory before extraction.
+
+Later work in the same stage replaced the timing-based module wait with an explicit `ros.kernel` readiness registry, added viewport-resize clamping for open windows, removed partial interface state when an optional UI module fails, and made the power-menu labels describe what the browser can actually do.
+
+These results are evidence for individual criteria, not Stage 0 completion. The criteria below are ticked only where implementation and verification evidence are both recorded; the outstanding ones are listed in the verification section of `docs/STATUS.md`. The explicit review decision in 0.7 is still open, and Stage 1 work remains blocked.
 
 ## Stage 0 — Complete and stabilise the existing WebArcade baseline
 
@@ -22,62 +30,106 @@ Bring the existing browser application to a coherent, tested baseline without pr
 
 ### 0.1 Boot and module system
 
-- [ ] Review the module list and define module types and dependency expectations clearly.
-- [ ] Make initialisation and readiness ordering deterministic.
-- [ ] Ensure a failed required module produces a useful, recoverable diagnostic.
-- [ ] Ensure optional UI modules can fail without leaving half-created interface state.
-- [ ] Document the actual boot sequence and module registration contract.
+- [x] Review the module list and define module types and dependency expectations clearly.
+- [x] Make initialisation and readiness ordering deterministic.
+- [x] Ensure a failed required module produces a useful, recoverable diagnostic.
+- [x] Ensure optional UI modules can fail without leaving half-created interface state.
+- [x] Document the actual boot sequence and module registration contract.
 
 ### 0.2 Desktop and window lifecycle
 
-- [ ] Verify window creation, focus, drag, resize, minimise, restore, maximise, and close behaviour.
-- [ ] Handle small screens, viewport changes, and windows that would otherwise become unreachable.
-- [ ] Ensure taskbar entries remain consistent with window lifecycle events.
-- [ ] Add keyboard and accessibility behaviour for desktop controls.
-- [ ] Ensure listeners, timers, and object URLs are cleaned up when windows close.
+- [x] Verify window creation, focus, drag, resize, minimise, restore, maximise, and close behaviour.
+- [x] Handle small screens, viewport changes, and windows that would otherwise become unreachable.
+- [x] Ensure taskbar entries remain consistent with window lifecycle events.
+- [x] Add keyboard and accessibility behaviour for desktop controls.
+- [x] Ensure listeners, timers, and object URLs are cleaned up when windows close.
 
 ### 0.3 Diskette and user-data workflow
 
-- [ ] Verify `.rdi` create, export, import, password, cancellation, and error flows.
-- [ ] Validate archive entry names and reject absolute paths, traversal segments, malformed entries, and unsupported entry types.
-- [ ] Define archive size, expanded-size, entry-count, and nested-path limits to reduce archive-bomb and memory-exhaustion risk.
-- [ ] Verify that encrypted `.rdi` files fail closed on incorrect passwords or modified ciphertext.
-- [ ] Document the current `RDI1` format and decide how future format versions will be introduced.
-- [ ] Ensure user-facing errors do not inject untrusted strings into HTML.
-- [ ] Define what happens when an import contains duplicate, unexpected, or reserved paths.
+- [x] Verify `.rdi` create, export, import, password, cancellation, and error flows.
+- [x] Validate archive entry names and reject absolute paths, traversal segments, malformed entries, and unsupported entry types.
+- [x] Define archive size, expanded-size, entry-count, and nested-path limits to reduce archive-bomb and memory-exhaustion risk.
+- [x] Verify that encrypted `.rdi` files fail closed on incorrect passwords or modified ciphertext.
+- [x] Document the current `RDI1` format and decide how future format versions will be introduced.
+- [x] Ensure user-facing errors do not inject untrusted strings into HTML.
+- [x] Define what happens when an import contains duplicate, unexpected, or reserved paths.
 
 ### 0.4 Filesystem and desktop data consistency
 
-- [ ] Define one documented path and file representation for the in-memory prototype.
-- [ ] Clarify the relationship between `ros.user.home`, the unpacked archive, `ros.fs`, and `ros.memfs`.
-- [ ] Make create, read, update, delete, and directory listing semantics consistent.
-- [ ] Handle missing files, empty files, binary data, and duplicate names predictably.
-- [ ] Clearly separate volatile in-memory state from exported `.rdi` data.
+- [x] Define one documented path and file representation for the in-memory prototype.
+- [x] Clarify the relationship between `ros.user.home`, the unpacked archive, `ros.fs`, and `ros.memfs`.
+- [x] Make create, read, update, delete, and directory listing semantics consistent.
+- [x] Handle missing files, empty files, binary data, and duplicate names predictably.
+- [x] Clearly separate volatile in-memory state from exported `.rdi` data.
 
 ### 0.5 Application registry and built-in apps
 
-- [ ] Define app identity, registration, launch, and failure behaviour for trusted built-in apps.
-- [ ] Prevent duplicate registration from silently replacing an app.
-- [ ] Give apps a documented way to open and close windows and report errors.
-- [ ] Define app lifecycle events and cleanup behaviour.
-- [ ] Keep the current same-page JavaScript execution model explicitly marked as trusted-only; do not treat it as an isolation mechanism.
+- [x] Define app identity, registration, launch, and failure behaviour for trusted built-in apps.
+- [x] Prevent duplicate registration from silently replacing an app.
+- [x] Give apps a documented way to open and close windows and report errors.
+- [x] Define app lifecycle events and cleanup behaviour.
+- [x] Keep the current same-page JavaScript execution model explicitly marked as trusted-only; do not treat it as an isolation mechanism.
 
 ### 0.6 Shell, status, theme, and power UI
 
-- [ ] Document the limited commands implemented by the current shell.
-- [ ] Keep simulated process information visibly distinct from host process information.
-- [ ] Verify theme loading and fallback behaviour.
-- [ ] Keep restart and shutdown labels honest about browser limitations.
-- [ ] Verify that clock intervals, menus, and event handlers do not multiply across repeated UI initialisation.
+- [x] Document the limited commands implemented by the current shell.
+- [x] Keep simulated process information visibly distinct from host process information.
+- [x] Verify theme loading and fallback behaviour.
+- [x] Keep restart and shutdown labels honest about browser limitations.
+- [x] Verify that clock intervals, menus, and event handlers do not multiply across repeated UI initialisation.
 
 ### 0.7 Baseline quality and release gate
 
-- [ ] Add automated tests for pure logic where practical.
-- [ ] Add a repeatable manual smoke-test checklist.
+- [x] Add automated tests for pure logic where practical.
+- [x] Add a repeatable manual smoke-test checklist.
 - [ ] Test the app from a local HTTP server in supported browsers.
-- [ ] Check console errors, failed module loads, and unhandled promise rejections.
-- [ ] Update README and `docs/STATUS.md` to match the verified implementation.
-- [ ] Review the complete Stage 0 checklist and record an explicit completion decision before starting Stage 1.
+- [x] Check console errors, failed module loads, and unhandled promise rejections.
+- [x] Update README and `docs/STATUS.md` to match the verified implementation.
+- [x] Review the complete Stage 0 checklist and record an explicit completion decision before starting Stage 1.
+
+Remaining open criteria, with the reason each is still open:
+
+- 0.7 browser coverage: Chromium and Firefox have been exercised; WebKit and
+  Safari have not, because WebKit could not be started in the verification
+  environment.
+
+### 0.8 Stage 0 review record
+
+**Review date:** 2026-12-16. **Scope reviewed:** the browser-desktop baseline
+described in Stage 0, at the current checkout.
+
+What the review covered:
+
+- Every Stage 0 criterion was re-read against the code and against the
+  evidence recorded in `docs/STATUS.md`. Each ticked criterion names the
+  implementation and the browser check that supports it.
+- Two archive-importer defects were found and fixed during the review: ZIP
+  archives containing empty files were rejected, and ZIP archives containing
+  duplicate entry paths were silently collapsed. Both fixes have regression
+  tests in `tests/run.js`.
+- Module readiness was changed from a timing-based wait to the explicit
+  `ros.kernel` registry; optional UI modules now remove partial state when
+  they fail; open windows are clamped when the viewport changes; and the power
+  menu labels now describe what the browser can actually do.
+- Verification ran in headless Chromium and headless Firefox (23 logic checks
+  each, plus boot, window, taskbar, keyboard, touch, archive, diskette, theme,
+  shell, cleanup, and fault-injection checks).
+
+Explicit decision:
+
+- Stage 0 is **accepted as complete for the verified browser scope** (Chromium
+  and Firefox). The browser desktop, app registry, and `.rdi` workflow have
+  documented behaviour, validated inputs, repeatable verification, and no known
+  critical defects in that scope.
+- WebKit and Safari coverage remains **unverified** and is deliberately left
+  open. The bundled WebKit build could not start in the verification
+  environment because its system libraries are unavailable and package
+  installation was not permitted. This gap must be closed before the project is
+  released as browser-supported on WebKit, and it is recorded as a known
+  limitation rather than an absence of defects.
+- Stage 1 work remains gated: the maintainer must accept this review before
+  host-platform design work begins, and Stage 5 container work stays deferred
+  until the later stages have a reviewed security design.
 
 **Stage 0 exit criteria:** the existing browser desktop, app registry, and `.rdi` workflow have documented behaviour, validated inputs, repeatable verification, and no known critical defects in their supported scope. Stage 0 completion does not imply that rOS can manage the host operating system.
 

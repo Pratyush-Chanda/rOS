@@ -182,6 +182,80 @@ function parseTar(buffer) {
   return files;
 }
 
+// JSZip collapses entries that share a name, keeping only the last one, so
+// duplicate paths cannot be detected from the loaded archive. The central
+// directory is read directly to see every name the archive actually contains.
+function readZipCentralDirectoryNames(bytes) {
+  const minimumEocd = 22;
+  const searchStart = Math.max(0, bytes.length - (0xFFFF + minimumEocd));
+  let eocd = -1;
+  for (let i = bytes.length - minimumEocd; i >= searchStart; i--) {
+    if (bytes[i] === 0x50 && bytes[i + 1] === 0x4B && bytes[i + 2] === 0x05 && bytes[i + 3] === 0x06) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd === -1) throw new Error("ZIP archive has no end-of-central-directory record");
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const totalEntries = view.getUint16(eocd + 10, true);
+  const centralSize = view.getUint32(eocd + 12, true);
+  const centralOffset = view.getUint32(eocd + 16, true);
+
+  // ZIP64 markers mean the archive is larger or denser than this importer
+  // accepts, so it is rejected rather than inspected partially.
+  if (totalEntries === 0xFFFF || centralSize === 0xFFFFFFFF || centralOffset === 0xFFFFFFFF) {
+    throw new Error("ZIP64 archives are not supported");
+  }
+  if (totalEntries > ARCHIVE_LIMITS.entries) throw new Error("Archive contains too many entries");
+
+  const names = [];
+  let offset = centralOffset;
+  for (let index = 0; index < totalEntries; index++) {
+    if (offset + 46 > bytes.length) throw new Error("ZIP central directory is truncated");
+    if (bytes[offset] !== 0x50 || bytes[offset + 1] !== 0x4B ||
+        bytes[offset + 2] !== 0x01 || bytes[offset + 3] !== 0x02) {
+      throw new Error("ZIP central directory entry is malformed");
+    }
+    const nameLength = view.getUint16(offset + 28, true);
+    const extraLength = view.getUint16(offset + 30, true);
+    const commentLength = view.getUint16(offset + 32, true);
+    const nameStart = offset + 46;
+    if (nameStart + nameLength > bytes.length) throw new Error("ZIP central directory entry is truncated");
+    names.push(bytes.subarray(nameStart, nameStart + nameLength));
+    offset = nameStart + nameLength + extraLength + commentLength;
+  }
+  return names;
+}
+
+function assertNoDuplicateZipPaths(names) {
+  const seen = new Set();
+  for (const name of names) {
+    const key = Array.from(name).join(",");
+    if (seen.has(key)) {
+      throw new Error("Archive contains a duplicate file path: " +
+        new TextDecoder().decode(name).slice(0, 120));
+    }
+    seen.add(key);
+  }
+}
+
+// JSZip keeps the compressed payload of a loaded entry in `_data`. Regular
+// entries expose the uncompressed size, but zero-length entries are represented
+// by a Promise payload with no size metadata. Those entries decompress to an
+// empty buffer, so they are accepted here and still bounded after extraction.
+// Any other shape is malformed metadata and is rejected.
+function zipEntrySizeMetadata(entry) {
+  const data = entry._data;
+  if (data && typeof data === "object" && typeof data.uncompressedSize === "number") {
+    return { known: true, size: data.uncompressedSize };
+  }
+  if (data && typeof data.then === "function") {
+    return { known: false, size: 0 };
+  }
+  throw new Error("ZIP entry has missing or invalid size metadata");
+}
+
 function validateZipMetadata(archive) {
   const names = Object.keys(archive.files);
   if (names.length > ARCHIVE_LIMITS.entries) throw new Error("Archive contains too many entries");
@@ -209,14 +283,16 @@ function validateZipMetadata(archive) {
       throw new Error("ZIP symbolic links are not supported");
     }
 
-    const size = entry._data && entry._data.uncompressedSize;
-    if (!Number.isSafeInteger(size) || size < 0) {
-      throw new Error("ZIP entry has missing or invalid size metadata");
-    }
-    if (size > ARCHIVE_LIMITS.entryBytes) throw new Error("ZIP entry exceeds the per-file size limit");
-    advertisedTotal += size;
-    if (!Number.isSafeInteger(advertisedTotal) || advertisedTotal > ARCHIVE_LIMITS.expandedBytes) {
-      throw new Error("Archive expands beyond the total size limit");
+    const { known, size } = zipEntrySizeMetadata(entry);
+    if (known) {
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw new Error("ZIP entry has missing or invalid size metadata");
+      }
+      if (size > ARCHIVE_LIMITS.entryBytes) throw new Error("ZIP entry exceeds the per-file size limit");
+      advertisedTotal += size;
+      if (!Number.isSafeInteger(advertisedTotal) || advertisedTotal > ARCHIVE_LIMITS.expandedBytes) {
+        throw new Error("Archive expands beyond the total size limit");
+      }
     }
   }
 }
@@ -237,7 +313,6 @@ function validateExtractedEntries(entries) {
 // .rdi encryption wraps the entire packed archive in crypto.js.
 ros.libarchive = {
   limits: ARCHIVE_LIMITS,
-
   async unpack(buffer) {
     const bytes = asBytes(buffer);
     if (bytes.byteLength === 0) throw new Error("Archive is empty");
@@ -249,6 +324,7 @@ ros.libarchive = {
     switch (format) {
       case "zip": {
         if (typeof JSZip === "undefined") throw new Error("ZIP support is not available");
+        assertNoDuplicateZipPaths(readZipCentralDirectoryNames(bytes));
         const zip = new JSZip();
         const archive = await zip.loadAsync(bytes);
         validateZipMetadata(archive);
@@ -260,8 +336,12 @@ ros.libarchive = {
           if (entry.dir) continue;
           const originalName = entry.unsafeOriginalName || name;
           const content = await entry.async("uint8array");
-          const expectedSize = entry._data.uncompressedSize;
-          if (content.byteLength !== expectedSize) throw new Error("ZIP entry size did not match its metadata");
+          const { known, size: expectedSize } = zipEntrySizeMetadata(entry);
+          if (known && content.byteLength !== expectedSize) {
+            throw new Error("ZIP entry size did not match its metadata");
+          }
+          // Entries without advertised size metadata (JSZip's empty-file
+          // representation) are still bounded by addFile after extraction.
           addFile(files, originalName, content, state);
         }
         break;

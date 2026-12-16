@@ -34,13 +34,15 @@ Treat `.rdi` files and their entries as untrusted. The current importer now perf
 
 - Reject absolute paths, `..` traversal, drive-qualified paths, null bytes, backslashes, control characters, and malformed path components.
 - Reject reserved object-property path components and duplicate/conflicting file paths.
+- Detect duplicate ZIP entry paths by parsing the ZIP central directory before extraction; JSZip collapses duplicate names and keeps only the last one, so the archive would otherwise import silently.
 - Enforce a 128 MiB input limit, 256 MiB total expanded limit, 64 MiB per-file limit, 4,096-entry limit, and path depth/length limits.
 - Verify TAR header checksums and bounds-check TAR entry offsets and sizes.
 - Reject TAR links, devices, and unsupported extension records; ZIP symbolic links are rejected when their Unix mode metadata identifies them.
 - Bound GZIP output while it is decompressed.
 - Treat directory entries as structure only; file data is returned in a prototype-safe file map.
+- Accept zero-length ZIP entries, which JSZip represents without size metadata; their size limits are enforced after extraction.
 
-The current parser supports ZIP, USTAR/POSIX TAR, and gzip-compressed TAR. XZ is explicitly unsupported, and 7z is not enabled in the default module list. These checks need real-browser testing with archives from multiple tools and malformed test fixtures. Do not treat them as a security certification.
+The current parser supports ZIP, USTAR/POSIX TAR, and gzip-compressed TAR. XZ is explicitly unsupported, and 7z is not enabled in the default module list. These checks have been exercised in headless Chromium and Firefox with archives produced by other tools and with malformed fixtures, but coverage of every producer is not claimed. Do not treat them as a security certification.
 
 ### Browser storage
 

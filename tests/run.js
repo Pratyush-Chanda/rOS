@@ -8,6 +8,7 @@ import "../initrd/init/modules/ipc.js";
 import "../initrd/init/modules/proc.js";
 import "../initrd/init/modules/nanoid.js";
 import "../initrd/init/modules/apps.js";
+import "../initrd/init/modules/shell.js";
 import "../initrd/init/modules/libarchive.js";
 
 const results = document.getElementById("results");
@@ -55,6 +56,80 @@ async function withZipFixture(entries, callback) {
     if (previous === undefined) delete window.JSZip;
     else window.JSZip = previous;
   }
+}
+
+function crc32(bytes) {
+  let crc = 0xFFFFFFFF;
+  for (const byte of bytes) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xEDB88320 : 0);
+    }
+  }
+  return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+// Builds a real, uncompressed ZIP so the importer's own central-directory
+// parsing is exercised instead of a synthetic signature.
+function makeZip(entries) {
+  const encoder = new TextEncoder();
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const name = encoder.encode(entry.name);
+    const data = typeof entry.content === "string" ? encoder.encode(entry.content) : (entry.content || new Uint8Array(0));
+    const crc = crc32(data);
+
+    const local = new Uint8Array(30 + name.length + data.length);
+    const localView = new DataView(local.buffer);
+    localView.setUint32(0, 0x04034b50, true);
+    localView.setUint16(4, 20, true);
+    localView.setUint16(8, 0, true);
+    localView.setUint16(10, 0, true);
+    localView.setUint32(14, crc, true);
+    localView.setUint32(18, data.length, true);
+    localView.setUint32(22, data.length, true);
+    localView.setUint16(26, name.length, true);
+    local.set(name, 30);
+    local.set(data, 30 + name.length);
+    locals.push(local);
+
+    const central = new Uint8Array(46 + name.length);
+    const centralView = new DataView(central.buffer);
+    centralView.setUint32(0, 0x02014b50, true);
+    centralView.setUint16(4, 20, true);
+    centralView.setUint16(6, 20, true);
+    centralView.setUint16(10, 0, true);
+    centralView.setUint32(16, crc, true);
+    centralView.setUint32(20, data.length, true);
+    centralView.setUint32(24, data.length, true);
+    centralView.setUint16(28, name.length, true);
+    centralView.setUint32(42, offset, true);
+    central.set(name, 46);
+    centrals.push(central);
+
+    offset += local.length;
+  }
+
+  const localSize = offset;
+  const centralSize = centrals.reduce((total, part) => total + part.length, 0);
+  const eocd = new Uint8Array(22);
+  const eocdView = new DataView(eocd.buffer);
+  eocdView.setUint32(0, 0x06054b50, true);
+  eocdView.setUint16(8, entries.length, true);
+  eocdView.setUint16(10, entries.length, true);
+  eocdView.setUint32(12, centralSize, true);
+  eocdView.setUint32(16, localSize, true);
+
+  const total = localSize + centralSize + eocd.length;
+  const archive = new Uint8Array(total);
+  let cursor = 0;
+  for (const part of locals) { archive.set(part, cursor); cursor += part.length; }
+  for (const part of centrals) { archive.set(part, cursor); cursor += part.length; }
+  archive.set(eocd, cursor);
+  return archive;
 }
 
 function makeTar(path, content, type = "0") {
@@ -158,8 +233,58 @@ await test("ZIP importer accepts a safe file and ignores root directory metadata
       async: async () => new TextEncoder().encode("note")
     }
   }, async () => {
-    const files = await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04]));
+    const files = await ros.libarchive.unpack(makeZip([{ name: "Documents/note.txt", content: "note" }]));
     assert(new TextDecoder().decode(files["Documents/note.txt"]) === "note", "ZIP contents differ");
+  });
+});
+
+await test("ZIP importer accepts zero-length entries without size metadata", async () => {
+  await withZipFixture({
+    "Documents/.placeholder": {
+      dir: false,
+      unsafeOriginalName: "Documents/.placeholder",
+      // JSZip represents empty entries with a Promise payload and no
+      // uncompressedSize metadata.
+      _data: Promise.resolve(new Uint8Array(0)),
+      async: async () => new Uint8Array(0)
+    },
+    "Documents/note.txt": {
+      dir: false,
+      unsafeOriginalName: "Documents/note.txt",
+      _data: { uncompressedSize: 4 },
+      async: async () => new TextEncoder().encode("note")
+    }
+  }, async () => {
+    const files = await ros.libarchive.unpack(makeZip([
+      { name: "Documents/.placeholder", content: "" },
+      { name: "Documents/note.txt", content: "note" }
+    ]));
+    assert(Object.keys(files).length === 2, "Expected both entries to be imported");
+    assert(files["Documents/.placeholder"] instanceof Uint8Array, "Empty entry should be imported as data");
+    assert(files["Documents/.placeholder"].byteLength === 0, "Empty entry should stay empty");
+    assert(new TextDecoder().decode(files["Documents/note.txt"]) === "note", "Non-empty entry differs");
+  });
+});
+
+await test("ZIP importer rejects duplicate paths in the central directory", async () => {
+  await withZipFixture({
+    "Documents/note.txt": {
+      dir: false,
+      unsafeOriginalName: "Documents/note.txt",
+      _data: { uncompressedSize: 4 },
+      async: async () => new TextEncoder().encode("note")
+    }
+  }, async () => {
+    let rejected = false;
+    try {
+      await ros.libarchive.unpack(makeZip([
+        { name: "Documents/note.txt", content: "one" },
+        { name: "Documents/note.txt", content: "two" }
+      ]));
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Duplicate ZIP path was accepted");
   });
 });
 
@@ -173,7 +298,7 @@ await test("ZIP importer rejects traversal paths before extraction", async () =>
     }
   }, async () => {
     let rejected = false;
-    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    try { await ros.libarchive.unpack(makeZip([{ name: "../escape.txt", content: "x" }])); }
     catch { rejected = true; }
     assert(rejected, "ZIP traversal path was accepted");
   });
@@ -190,7 +315,7 @@ await test("ZIP importer rejects symbolic links", async () => {
     }
   }, async () => {
     let rejected = false;
-    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    try { await ros.libarchive.unpack(makeZip([{ name: "Documents/link", content: "x" }])); }
     catch { rejected = true; }
     assert(rejected, "ZIP symbolic link was accepted");
   });
@@ -206,7 +331,7 @@ await test("ZIP importer rejects oversized entry metadata before extraction", as
     }
   }, async () => {
     let rejected = false;
-    try { await ros.libarchive.unpack(new Uint8Array([0x50, 0x4B, 0x03, 0x04])); }
+    try { await ros.libarchive.unpack(makeZip([{ name: "Documents/huge.bin", content: "x" }])); }
     catch { rejected = true; }
     assert(rejected, "Oversized ZIP entry was accepted");
   });
@@ -279,6 +404,24 @@ await test("completed and failed application launches do not leave stale tasks",
   ros.apps.register("test-failure", () => { throw new Error("expected test failure"); });
   ros.apps.launch("test-failure");
   assert(ros.proc.listTasks().length === 0, "Failed app left a task behind");
+});
+
+await test("shell reports simulated process information as simulated", () => {
+  const help = ros.shell.exec("help");
+  assert(/\bps\b/.test(help) && /\buptime\b/.test(help), "Shell help does not list the process commands");
+
+  const empty = ros.shell.exec("ps");
+  assert(/simulated/i.test(empty), "Empty process list is not labelled as simulated");
+
+  ros.proc.addTask({ pid: "test-pid", name: "test-app", state: "running", windowId: "test-window" });
+  const listing = ros.shell.exec("ps");
+  assert(/SIMULATED/i.test(listing), "Process listing is not labelled as simulated");
+  assert(/not host processes/i.test(listing), "Process listing does not distinguish itself from host processes");
+  assert(listing.includes("test-app") && listing.includes("test-pid"), "Process listing is missing the simulated task");
+  ros.proc.removeTask("test-pid");
+
+  const uptime = ros.shell.exec("uptime");
+  assert(/simulated/i.test(uptime) && /not host uptime/i.test(uptime), "Uptime output is not labelled as simulated");
 });
 
 summary.textContent = passed + " passed, " + failed + " failed.";

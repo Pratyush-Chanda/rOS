@@ -31,6 +31,60 @@ Open `http://localhost:8000/`. Serve the files over HTTP rather than opening `in
 
 Maintain dependency order. Do not introduce timing-based assumptions where explicit dependency declarations or readiness events are more appropriate.
 
+### 3.1 Module types and registration contract
+
+| Entry form | Type | Path | Failure behaviour |
+| --- | --- | --- | --- |
+| `"fs"` | Required (kernel) | `initrd/init/modules/fs.js` | Fatal: `ros.panic` shows the crash screen and stops the boot sequence |
+| `{ "name": "panel", "path": "/lib/desktop/panel.js" }` | Optional (userspace) | The given path | Warning in the console; the boot sequence continues |
+
+Contract for every module:
+
+- A module publishes its API under the `ros` namespace during evaluation, for
+  example `ros.fs` or `ros.windows`. Consumers read that API, never the
+  module file itself.
+- A module must not read a `ros.*` namespace that a later entry in
+  `etc/modules.json` provides. Either order the module list so the dependency
+  comes first, or require it explicitly with `ros.kernel.require()`.
+- `ros.kernel` is the readiness registry created by `vmlinuz.js` before the
+  module list is loaded. `ros.kernel.loaded` is the set of module names that
+  evaluated successfully, and `ros.kernel.require(name)` returns `ros[name]`
+  or panics with the list of modules that did load. `diskman.js` uses it for
+  `libarchive`, `lzma`, `ini-parser`, and `crypto`; there is no polling or
+  timing-based wait left in the module set.
+- A module that fails to publish its API leaves later modules without a
+  dependency. Treat that as a required-module failure and panic rather than
+  continuing in a half-initialised state.
+- An optional UI module that fails while building its interface must remove
+  what it already created. `lib/desktop/panel.js` and `lib/desktop/desktop.js`
+  build their DOM inside a `try` block and, on failure, remove the elements
+  they created, cancel their timers and event subscriptions, revoke any object
+  URL, and log the error. Do the same in a new optional module.
+- Modules should clean up their own timers, listeners, and object URLs when
+  the UI they own is torn down.
+
+### 3.2 Boot sequence and readiness events
+
+1. `index.html` loads `vmlinuz.js`.
+2. `vmlinuz.js` imports `init.js`, which creates the `ros` namespace and the
+   `ros.panic` crash screen.
+3. `vmlinuz.js` creates the `ros.kernel` readiness registry and fetches
+   `etc/modules.json`.
+4. `vmlinuz.js` imports each entry in order and records each successful module
+   in `ros.kernel.loaded`. A failed required module panics; a failed optional
+   userspace module logs a warning and is skipped.
+5. When every module has loaded, the splash screen fades and `kernel:ready` is
+   dispatched on `window`.
+6. `diskman.js` takes over. It shows the rDiskette loader, requires the
+   archive and crypto modules through `ros.kernel.require()`, and mounts or
+   creates a diskette.
+7. After a diskette is mounted or created, the loader fades and `ros:ui:start`
+   is dispatched. `boot.js` logs this hand-off.
+
+`kernel:ready` means "the module list finished loading". It does not mean the
+desktop is ready: the desktop only exists after a diskette has been mounted
+and `ros:ui:start` has been dispatched.
+
 ## 4. Current source map
 
 | Path | Responsibility |
@@ -59,7 +113,22 @@ Maintain dependency order. Do not introduce timing-based assumptions where expli
 
 ## 5. Browser logic checks
 
-With the local HTTP server running, open `http://localhost:8000/tests/run.html`. The page exercises the INI parser, in-memory filesystem replacement, and bounded TAR archive handling. It reports individual passes and failures in the browser. This runner is not wired into CI and does not exercise the complete desktop interface.
+With the local HTTP server running, open `http://localhost:8000/tests/run.html`. The page exercises the INI parser, in-memory filesystem replacement, bounded ZIP/TAR archive handling, the cache, temporary mounts, events, IPC, and the application and task lifecycle. It reports individual passes and failures in the browser. This runner is not wired into CI and does not exercise the complete desktop interface.
+
+The most recent recorded run against the current checkout is listed in [docs/STATUS.md](STATUS.md). Record the browser/version and the pass/fail summary whenever the page is re-run.
+
+## 5.1 Shell commands
+
+The demonstration shell in `initrd/init/modules/shell.js` supports only `help`,
+`ls`, `ps`, `uptime`, and `clear`. `ls` lists the flat paths in the in-memory
+`ros.fs` store, `ps` lists the prototype's simulated page-local tasks, `uptime`
+reports the simulated page uptime, and `clear` returns the `__clear` marker for
+the caller to interpret. Any other input returns a "Command not found" message.
+It never runs a host shell.
+
+`ps` and `uptime` always label their output as simulated and state that it is
+not host process or host uptime information. Keep that labelling if the
+commands are extended.
 
 ## 6. Manual smoke checks
 
@@ -77,6 +146,9 @@ The browser logic runner does not replace interactive checks. For changes that a
 - `.rdi` creation and export work.
 - Valid `.rdi` files load, and invalid files or passwords fail safely.
 - File and folder views handle empty, binary, and text content.
+- The power menu entries say what the browser can actually do ("Reload" and
+  "Close tab" behaviour); no entry implies that the host is restarted or shut
+  down.
 - Browser console has no new uncaught errors or unhandled rejections.
 
 Record browser/version and exact steps when reporting a failure.

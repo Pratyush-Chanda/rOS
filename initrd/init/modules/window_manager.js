@@ -92,6 +92,27 @@ ros.windows = {
     let closeTimer = null;
     let previousState = null;
 
+    // Keep the window inside the viewport when the browser window is resized.
+    // The listener is removed when the window closes.
+    const clampToViewport = () => {
+      if (isClosed || isMaximized) return;
+      const currentPanel = document.getElementById("top-panel");
+      const panelHeight = currentPanel ? currentPanel.getBoundingClientRect().height : 0;
+      const maxWidth = Math.max(minWidth, window.innerWidth);
+      const maxHeight = Math.max(minHeight, window.innerHeight - panelHeight);
+      const width = Math.min(win.offsetWidth, maxWidth);
+      const height = Math.min(win.offsetHeight, maxHeight);
+      const left = Math.max(0, Math.min(win.offsetLeft, Math.max(0, window.innerWidth - width)));
+      const top = Math.max(panelHeight, Math.min(win.offsetTop, Math.max(panelHeight, window.innerHeight - height)));
+      Object.assign(win.style, {
+        width: width + "px",
+        height: height + "px",
+        left: left + "px",
+        top: top + "px"
+      });
+    };
+    window.addEventListener("resize", clampToViewport);
+
     const removePointerListeners = () => {
       document.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("pointerup", onPointerUp);
@@ -264,6 +285,7 @@ ros.windows = {
       win.removeEventListener("animationend", onCloseAnimation);
       isClosed = true;
       removePointerListeners();
+      window.removeEventListener("resize", clampToViewport);
       dragState = null;
       resizeState = null;
       const objectUrl = win.dataset.objectUrl;
@@ -317,6 +339,7 @@ const style = document.createElement("style");
 style.textContent = `
 .ros-window {
   position: absolute;
+  box-sizing: border-box;
   background: var(--ros-window-bg, #222);
   color: var(--ros-window-title, white);
   border-radius: 6px;

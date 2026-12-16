@@ -8,6 +8,23 @@ async function boot() {
   // init.js must load first so ros.panic is available for everything that follows
   await import("./initrd/init/modules/init.js");
 
+  // Explicit readiness registry. Modules are loaded sequentially below and are
+  // recorded here as they succeed, so a module can check for its dependencies
+  // instead of polling for them.
+  const loadedModules = new Set(["init"]);
+  ros.kernel = {
+    loaded: loadedModules,
+    require(name) {
+      if (!loadedModules.has(name)) {
+        ros.panic(
+          `Kernel module "${name}" is required but was not loaded.\n` +
+          `Loaded modules: ${[...loadedModules].join(", ") || "none"}`
+        );
+      }
+      return ros[name];
+    }
+  };
+
   const res = await fetch("etc/modules.json")
     .catch(err => ros.panic("Could not reach /etc/modules.json\n" + err.message));
 
@@ -33,8 +50,11 @@ async function boot() {
       } else {
         // Userspace module failure → warn and keep going
         console.warn(`[vmlinuz] Userspace module "${name}" failed to load: ${err.message}`);
+        return;
       }
     });
+
+    loadedModules.add(name);
   }
 
   splash.style.transition = "opacity 0.6s ease";

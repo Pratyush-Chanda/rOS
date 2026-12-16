@@ -40,7 +40,7 @@ The current implementation is a JavaScript browser application with an OS-inspir
 - A configurable module list in `etc/modules.json`.
 - A global `ros` JavaScript namespace.
 - A desktop window manager with dragging, resizing, minimising, maximising, restoring, focusing, and closing.
-- A top panel with a clock, window taskbar, and simulated restart/shutdown actions.
+- A top panel with a clock, window taskbar, and browser-only reload/close actions in the power menu.
 - A desktop with Home, Documents, and Trash icons, a file browser, basic previews, and an application dock.
 - Theme configuration through `etc/theme.json`.
 - An `.rdi` personal diskette workflow that creates or loads an archive, with password-based AES-GCM encryption for encrypted `.rdi` files.

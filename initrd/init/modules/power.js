@@ -31,7 +31,7 @@ function showPowerScreen(text, callback) {
 ros.power = {
   shutdown() {
     console.log("[power] Shutdown requested");
-    showPowerScreen("Goodbye!", () => {
+    showPowerScreen("Closing desktop…", () => {
       if (ros.tauri?.available) {
         ros.tauri.exitApp();
         return;
@@ -53,7 +53,7 @@ ros.power = {
         if (!msg) return;
         const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
         msg.innerHTML = `
-          Goodbye!
+          Closing desktop…
           <div style="font-size:1rem;opacity:0.7;margin-top:1rem;">
             It's safe to close this tab now (${isMac ? "Cmd" : "Ctrl"}+W)
           </div>
@@ -64,7 +64,7 @@ ros.power = {
 
   restart() {
     console.log("[power] Restart requested");
-    showPowerScreen("Restarting...", () => {
+    showPowerScreen("Reloading desktop…", () => {
       location.reload();
     });
   }

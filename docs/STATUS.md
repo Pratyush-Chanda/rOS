@@ -4,7 +4,9 @@ This file separates checked-in behaviour from the intended future platform. Upda
 
 ## Summary
 
-**Repository state:** experimental browser desktop prototype with ongoing Stage 0 reliability and validation work.
+**Repository state:** experimental browser desktop prototype. Stage 0 of `PLAN.md`
+has been reviewed and accepted as complete for the verified browser scope
+(Chromium and Firefox); WebKit and Safari coverage remains an open gap.
 
 **Platform state:** the Linux-hosted rOS service architecture is planned, not implemented.
 
@@ -13,25 +15,25 @@ This file separates checked-in behaviour from the intended future platform. Upda
 | Area | Current implementation | Status |
 | --- | --- | --- |
 | Entry page | `index.html` with splash screen and module bootstrap script | Implemented |
-| Module bootstrap | `vmlinuz.js` imports ordered modules from `etc/modules.json` | Implemented prototype |
+| Module bootstrap | `vmlinuz.js` imports ordered modules from `etc/modules.json` and records them in the `ros.kernel` readiness registry | Implemented prototype |
 | Crash display | `ros.panic` renders a browser crash screen | Implemented prototype |
-| Window manager | DOM-built window chrome, pointer/touch move and resize, minimise/restore/maximise/close, viewport bounds, close fallback, preview URL cleanup | Implemented prototype; browser verification pending |
-| Desktop panel | Clock, taskbar integration, power menu; duplicate panel initialisation guarded | Implemented prototype; browser verification pending |
-| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, keyboard-accessible desktop icons and file rows, app dock; repeated desktop rendering guarded | Implemented prototype; browser verification pending |
+| Window manager | DOM-built window chrome, pointer/touch move and resize, minimise/restore/maximise/close, viewport bounds at creation and on viewport resize, close fallback, preview URL cleanup | Implemented prototype; verified in headless Chromium and Firefox |
+| Desktop panel | Clock, taskbar integration, power menu with browser-honest labels; duplicate panel initialisation guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium and Firefox |
+| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, keyboard-accessible desktop icons and file rows, app dock; repeated desktop rendering guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium and Firefox |
 | File preview | Basic image and text/JSON preview | Limited |
-| Theme | JSON configuration mapped to CSS custom properties | Implemented prototype |
-| App registry | Validated identifiers, duplicate registration rejection, launch error handling, window-linked task tracking | Implemented prototype; same-page execution |
-| `.rdi` diskette | Create/load archive, user settings, nested home folders, optional wallpaper, size and metadata checks | Implemented prototype; browser verification pending |
+| Theme | JSON configuration mapped to CSS custom properties | Implemented prototype; verified in headless Chromium |
+| App registry | Validated identifiers, duplicate registration rejection, launch error handling, window-linked task tracking | Implemented prototype; same-page execution; contract documented in `docs/APP_MODEL.md` |
+| `.rdi` diskette | Create/load archive, user settings, nested home folders, optional wallpaper, size and metadata checks | Implemented prototype; verified in headless Chromium and Firefox |
 | `.rdi` encryption | `RDI1` wrapper with PBKDF2-SHA256 and AES-256-GCM | Implemented for encrypted files |
-| Archive import | ZIP, USTAR/POSIX TAR, and gzip-compressed TAR parsing with path/type/size limits | Implemented with format limitations; browser verification pending |
+| Archive import | ZIP, USTAR/POSIX TAR, and gzip-compressed TAR parsing with path/type/size limits | Implemented with format limitations; verified against browser fixtures, broader archive coverage still pending |
 | Filesystem | Prototype in-memory file map with replacement, own-key checks, and empty-file handling | Simulated |
 | Temporary mounts | In-memory mount map | Simulated |
-| Process information | Page uptime and simulated task tracking; app tasks can be removed when windows close | Simulated |
-| Shell | `help`, `ls`, and `clear` demonstration commands | Stub |
+| Process information | Page uptime and simulated task tracking; app tasks can be removed when windows close; `ps` and `uptime` label their output as simulated | Simulated |
+| Shell | `help`, `ls`, `ps`, `uptime`, and `clear` demonstration commands | Stub |
 | Events and IPC | Browser `CustomEvent` helpers | Local page only |
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
-| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; not yet run in a real browser |
+| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium and Firefox |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
@@ -69,9 +71,9 @@ The archive importer currently applies these limits:
 - Entries: 4,096.
 - Path length: 1,024 characters and 32 segments.
 
-It rejects absolute paths, traversal components, malformed paths, reserved object-property names, duplicate/conflicting file paths, unsupported TAR entry types, and malformed TAR checksums. GZIP output is bounded during decompression. The parser currently supports ZIP, USTAR/POSIX TAR, and gzip-compressed TAR. XZ is explicitly unsupported; 7z is not enabled by the default module list.
+It rejects absolute paths, traversal components, malformed paths, reserved object-property names, duplicate/conflicting file paths, unsupported TAR entry types, and malformed TAR checksums. GZIP output is bounded during decompression. Zero-length ZIP entries are accepted: JSZip represents them without size metadata, so their size limits are enforced after extraction. Duplicate ZIP entry paths are detected by reading the ZIP central directory directly, because JSZip silently collapses duplicate names and keeps only the last one. The parser currently supports ZIP, USTAR/POSIX TAR, and gzip-compressed TAR. XZ is explicitly unsupported; 7z is not enabled by the default module list.
 
-These limits and format behaviours still require browser-level testing with representative real archives.
+These limits and format behaviours have been exercised against browser fixtures and archives produced by other tools; coverage of every third-party archive producer is not claimed.
 
 ## Not implemented
 
@@ -91,10 +93,88 @@ The following platform capabilities are not currently present:
 
 ## Deferred
 
-Container execution and the larger host-platform enhancements are deliberately deferred until the existing browser-desktop baseline in Stage 0 of `PLAN.md` is complete and reviewed.
+Container execution and the larger host-platform enhancements are deliberately deferred until the existing browser-desktop baseline in Stage 0 of `PLAN.md` is complete and reviewed. That review is recorded in `PLAN.md`; the later stages, including any container work, still require the maintainer's acceptance before they begin.
 
 ## Verification status
 
-A browser logic test page is checked in at `tests/run.html`. It is not integrated into CI. Source syntax checks and isolated logic checks have been performed during development, but the browser test page and interactive desktop smoke checks still need to be run against the current checkout.
+A browser logic test page is checked in at `tests/run.html`. It is not integrated into CI.
+
+The following checks were run against the current checkout with Playwright 1.66
+against headless Chromium and headless Firefox for Linux, served from
+`python3 -m http.server` on localhost:
+
+- `tests/run.html`: 23 passed, 0 failed in Chromium and 23 passed, 0 failed in
+  Firefox. This includes regression checks for ZIP entries that carry no size
+  metadata and for duplicate ZIP paths in the central directory.
+- Boot: all modules loaded in the order in `etc/modules.json`, the splash screen
+  was removed, and the `ros` namespaces were present.
+- Readiness: `ros.kernel.loaded` recorded every module that evaluated
+  successfully, `ros.kernel.require()` returned a loaded module, and requiring a
+  module that was never loaded panicked immediately with the list of loaded
+  modules. No polling or timing-based wait remains in the module set.
+- Module failure handling: a failing required module produced the crash screen
+  naming that module; a failing optional module produced a warning and the boot
+  continued to a working desktop.
+- Optional module cleanup: fault injection made the panel module fail after it
+  had already appended its panel, and made the desktop module fail after it had
+  appended its icon layer. In both cases no half-created panel, power menu,
+  icon layer, or dock was left in the document, the failure was logged, and the
+  other userspace module still initialised.
+- Window lifecycle: create, minimise, restore, maximise, restore from
+  maximised, and close all behaved as expected; the window element was removed
+  from the DOM after close.
+- Window movement: a pointer drag moved the window from (200, 150) to
+  (400, 250), and a pointer drag on the resize handle changed the window from
+  400×300 to 522×372.
+- Touch input: a CDP touch drag moved the window from (40, 120) to (120, 184),
+  and a touch tap on the minimise control minimised the window.
+- Viewport bounds: a window requested at 2000×2000 was constrained to a
+  360×640 viewport and stayed inside it; shrinking the browser window while a
+  window was open clamped that window back inside the new viewport.
+- Taskbar: an entry appeared on open, recorded the minimised state, restored the
+  window when activated, and was removed on close.
+- Focus and keyboard: activating a window raised its stacking order, <kbd>Tab</kbd>
+  moved focus to a window control, and <kbd>Enter</kbd> on a focused desktop icon
+  opened a window.
+- Unreachable windows: a window positioned outside the viewport was recovered
+  through its taskbar entry.
+- Desktop: icons rendered, and <kbd>Enter</kbd> on a focused desktop icon opened
+  a window.
+- `.rdi` workflow: creating a diskette exported an `.rdi`, mounted it, populated
+  `ros.fs`, and rendered the desktop; the exported file reloaded to the same
+  user; a wrong password produced an error and mounted no user session;
+  dismissing the password prompt returned to the diskette loader with no error
+  and no user session.
+- Untrusted input: a username containing markup was stored as data and was not
+  inserted into the page as HTML (no injected element, no injected script
+  execution).
+- Archive handling against fixtures produced by other tools: a plain TAR and a
+  gzip-compressed TAR imported; a ZIP with an empty entry, a streamed entry, and
+  a stored entry imported; TAR traversal, absolute-path, and symlink archives
+  were rejected; a ZIP containing duplicate entry paths was rejected; an archive
+  without `user.ini` was rejected; a tampered `.rdi` and a malformed `.rdi`
+  failed closed and mounted no user session.
+- Theme: `etc/theme.json` was applied as CSS custom properties, and the desktop
+  still rendered with default window colours when `etc/theme.json` returned 404.
+- Shell: `help`, `ls`, `ps`, `uptime`, `clear`, and an unknown command returned
+  the documented results; the `ps` and `uptime` output is labelled as simulated
+  and explicitly not host process information.
+- Power UI: the power menu opens with two keyboard-focusable buttons labelled
+  "Restart desktop (reloads page)" and "Close desktop (closes tab)"; the
+  restart overlay reads "Reloading desktop…" and the close overlay reads
+  "Closing desktop…". Neither implies that the host computer is restarted or
+  powered off.
+- Preview cleanup: the object URL backing an image preview stopped resolving
+  after the preview window closed.
+- Repeated rendering: opening the home view twice more did not duplicate
+  desktop icons, dock items, or the panel clock.
+
+WebKit could not be run in this environment: the bundled browser requires system
+libraries (`libicu74`, `libjpeg-turbo8`) that are not installed, and no
+passwordless package installation was available. This is an environment gap, not
+a recorded product failure, but WebKit remains unverified.
+
+Still outstanding: interactive checks in non-headless browsers, and WebKit and
+Safari coverage.
 
 Do not interpret code being present as evidence that browser verification has passed.

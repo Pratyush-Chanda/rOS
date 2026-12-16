@@ -100,3 +100,30 @@ Operations should be idempotent where practical and recover cleanly after interr
 ## 7. Current implementation
 
 `initrd/init/modules/apps.js` registers two built-in callbacks (`test` and `files`) and invokes them in the same JavaScript context. This remains a prototype mechanism for trusted bundled code. It is not a package manager, container manager, or security boundary.
+
+The registry contract implemented today is as follows.
+
+### Identity and registration
+
+- `ros.apps.register(name, launchFn)` requires a name matching `^[a-z0-9][a-z0-9._-]{0,63}$` (1–64 characters) and a function argument. Anything else throws a `TypeError`.
+- Registering an existing name throws an `Error`; the existing registration is never silently replaced.
+- A successful registration emits `ros:app:registered` with the app name.
+
+### Launch and failure behaviour
+
+- `ros.apps.launch(name)` for an unknown name logs a warning, emits no events, and returns `null`.
+- A launch creates a simulated task (`ros.proc.addTask`) with a generated `pid`, state `starting`, and a `startedAt` timestamp, then emits `ros:app:starting`.
+- The launch handler may return a DOM element or a promise. If the resolved element carries a `data-win-id` attribute, the task is bound to that window: state becomes `running` and `ros:app:started` is emitted with the window id.
+- If the handler resolves without a window, the task state becomes `completed`, the task is removed from `ros.proc`, and `ros:app:completed` is emitted.
+- If the handler throws or returns a rejected promise, the task state becomes `failed`, the error message is recorded on the task, the task is removed from `ros.proc`, the error is logged to the console, and `ros:app:failed` is emitted. `launch()` does not rethrow; it returns `null`.
+- There is no user-facing error dialog for a failed launch yet. Failures are observable through the console and the `ros:app:failed` event only.
+
+### Windows, events, and cleanup
+
+- Window-backed apps are tied to their window: when `ros:window:closed` fires for that window id, the task is removed and `ros:app:stopped` is emitted.
+- The application opens and closes windows through the window manager (`ros.windows.open`, `ros.windows.close`). The window manager owns window DOM, event listeners, and object URLs; an application is responsible for any listeners, timers, or DOM nodes it creates outside the window it opened.
+- The full event set is `ros:app:registered`, `ros:app:starting`, `ros:app:started`, `ros:app:completed`, `ros:app:failed`, and `ros:app:stopped`.
+
+### Trust boundary
+
+Registration and launch happen in the privileged desktop page context. Only trusted, bundled code may be registered. This is explicitly **not** an isolation mechanism, and no third-party application may be added to the registry in its current form.

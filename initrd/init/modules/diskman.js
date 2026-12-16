@@ -20,20 +20,18 @@ if (document.readyState === "loading") {
   startDiskManager().catch(err => console.error("[rDiskette] Fatal:", err));
 }
 
-async function waitForModule(name, timeout = 5000) {
-  const start = Date.now();
-  while (!ros[name]) {
-    if (Date.now() - start > timeout)
-      ros.panic(`Kernel module "${name}" timed out — it may have failed to register`);
-    await new Promise(r => setTimeout(r, 100));
+// The diskette manager depends on modules that the bootstrapper loads before it.
+// Readiness is checked explicitly: ros.kernel.require() reports a missing or
+// failed dependency immediately, with the list of modules that did load.
+function requireModules(names) {
+  for (const name of names) {
+    if (ros.kernel?.require) ros.kernel.require(name);
+    else if (!ros[name]) ros.panic(`Kernel module "${name}" is required by "diskman" but is not loaded`);
   }
 }
 
 async function startDiskManager() {
-  await waitForModule("libarchive");
-  await waitForModule("lzma");
-  await waitForModule("ini-parser");
-  await waitForModule("crypto");
+  requireModules(["libarchive", "lzma", "ini-parser", "crypto"]);
 
   // Re-entry is used after cancelling an import or returning from creation.
   // Remove the previous loader instead of leaving duplicate controls behind.
