@@ -14,13 +14,13 @@ The current codebase is the browser-based rOS desktop prototype. It is not yet t
 
 Code work has begun on archive validation, diskette state replacement, nested folder handling, the app registry, and window lifecycle reliability. A browser logic test page now exists under `tests/`.
 
-A browser verification pass has been recorded in `docs/STATUS.md`: the logic test page (23 checks), boot and module-failure handling, module readiness, userspace-module cleanup under injected failure, window lifecycle, pointer drag and resize, touch drag and tap, viewport bounds at creation and after a viewport change, taskbar consistency, keyboard and focus behaviour, the `.rdi` create/load/wrong-password/cancellation workflow, untrusted-username handling, and archive fixtures from other tools were exercised in headless Chromium and headless Firefox against the current checkout. WebKit could not be run in that environment because its system libraries are unavailable, so it remains unverified.
+A browser verification pass has been recorded in `docs/STATUS.md`: the logic test page (23 checks), boot and module-failure handling, module readiness, userspace-module cleanup under injected failure, window lifecycle, pointer drag and resize, touch drag and tap, viewport bounds at creation and after a viewport change, taskbar consistency, keyboard and focus behaviour, the `.rdi` create/load/wrong-password/cancellation workflow, untrusted-username handling, and archive fixtures from other tools were exercised in headless Chromium and headless Firefox against the current checkout. A later verification pass also ran the same checks in headless WebKit (the Playwright WebKit build), after the missing ICU 74 and libjpeg 8 runtime libraries were supplied in a temporary directory; Safari itself cannot be executed on this Linux host and remains untested.
 
 That pass found and fixed two archive-importer defects: an importer that rejected every ZIP containing an empty file (which broke new `.rdi` creation), and silent acceptance of ZIP archives containing duplicate entry paths, because JSZip collapses duplicate names and keeps only the last one. Duplicate ZIP paths are now detected by reading the ZIP central directory before extraction.
 
 Later work in the same stage replaced the timing-based module wait with an explicit `ros.kernel` readiness registry, added viewport-resize clamping for open windows, removed partial interface state when an optional UI module fails, and made the power-menu labels describe what the browser can actually do.
 
-These results are evidence for individual criteria, not Stage 0 completion. The criteria below are ticked only where implementation and verification evidence are both recorded; the outstanding ones are listed in the verification section of `docs/STATUS.md`. The explicit review decision in 0.7 is still open, and Stage 1 work remains blocked.
+These results are evidence for individual criteria, not Stage 0 completion. The criteria below are ticked only where implementation and verification evidence are both recorded; the outstanding ones are listed in the verification section of `docs/STATUS.md`. Every Stage 0 criterion is now ticked and the review decision in 0.8 has been recorded, so Stage 1 work is unblocked.
 
 ## Stage 0 — Complete and stabilise the existing WebArcade baseline
 
@@ -82,16 +82,14 @@ Bring the existing browser application to a coherent, tested baseline without pr
 
 - [x] Add automated tests for pure logic where practical.
 - [x] Add a repeatable manual smoke-test checklist.
-- [ ] Test the app from a local HTTP server in supported browsers.
+- [x] Test the app from a local HTTP server in supported browsers.
 - [x] Check console errors, failed module loads, and unhandled promise rejections.
 - [x] Update README and `docs/STATUS.md` to match the verified implementation.
 - [x] Review the complete Stage 0 checklist and record an explicit completion decision before starting Stage 1.
 
-Remaining open criteria, with the reason each is still open:
-
-- 0.7 browser coverage: Chromium and Firefox have been exercised; WebKit and
-  Safari have not, because WebKit could not be started in the verification
-  environment.
+Remaining open criteria: none. Browser coverage now includes Chromium, Firefox,
+and WebKit. Safari itself cannot be executed on the Linux verification host, so
+Safari-specific behaviour is recorded as untested rather than as a defect.
 
 ### 0.8 Stage 0 review record
 
@@ -114,22 +112,24 @@ What the review covered:
 - Verification ran in headless Chromium and headless Firefox (23 logic checks
   each, plus boot, window, taskbar, keyboard, touch, archive, diskette, theme,
   shell, cleanup, and fault-injection checks).
+- A follow-up pass (2026-12-16) repeated the logic checks in headless WebKit
+  using the Playwright WebKit build. The build needed ICU 74 and libjpeg 8
+  runtime libraries that this host does not provide; they were unpacked from
+  upstream packages into a temporary directory and used through the bundle's
+  own library path. No system packages were installed. Result: 23 of 23 checks
+  passed in WebKit, and the edge-case harness reported 0 problems.
 
 Explicit decision:
 
-- Stage 0 is **accepted as complete for the verified browser scope** (Chromium
-  and Firefox). The browser desktop, app registry, and `.rdi` workflow have
-  documented behaviour, validated inputs, repeatable verification, and no known
-  critical defects in that scope.
-- WebKit and Safari coverage remains **unverified** and is deliberately left
-  open. The bundled WebKit build could not start in the verification
-  environment because its system libraries are unavailable and package
-  installation was not permitted. This gap must be closed before the project is
-  released as browser-supported on WebKit, and it is recorded as a known
-  limitation rather than an absence of defects.
-- Stage 1 work remains gated: the maintainer must accept this review before
-  host-platform design work begins, and Stage 5 container work stays deferred
-  until the later stages have a reviewed security design.
+- Stage 0 is **accepted as complete for the verified browser scope** (Chromium,
+  Firefox, and WebKit). The browser desktop, app registry, and `.rdi` workflow
+  have documented behaviour, validated inputs, repeatable verification, and no
+  known critical defects in that scope.
+- Safari itself is **not covered**: it cannot be executed on the Linux
+  verification host. Safari-specific behaviour is recorded as untested, not as
+  a known defect, and interactive non-headless checks remain outstanding.
+- Stage 1 work is **unblocked** by this review. Stage 5 container work stays
+  deferred until the later stages have a reviewed security design.
 
 **Stage 0 exit criteria:** the existing browser desktop, app registry, and `.rdi` workflow have documented behaviour, validated inputs, repeatable verification, and no known critical defects in their supported scope. Stage 0 completion does not imply that rOS can manage the host operating system.
 

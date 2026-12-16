@@ -4,7 +4,9 @@
 
 For the current browser prototype:
 
-- A modern browser with ES module support.
+- A modern browser with ES module support. The prototype has been verified in
+  headless Chromium, Firefox, and WebKit. Safari cannot be run on the Linux
+  development host and is untested.
 - Python 3 or another simple static HTTP server.
 - A text editor and Git.
 

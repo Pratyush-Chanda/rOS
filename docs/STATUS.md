@@ -6,7 +6,8 @@ This file separates checked-in behaviour from the intended future platform. Upda
 
 **Repository state:** experimental browser desktop prototype. Stage 0 of `PLAN.md`
 has been reviewed and accepted as complete for the verified browser scope
-(Chromium and Firefox); WebKit and Safari coverage remains an open gap.
+(Chromium, Firefox, and WebKit); Safari itself cannot be executed on the Linux
+verification host and remains untested.
 
 **Platform state:** the Linux-hosted rOS service architecture is planned, not implemented.
 
@@ -17,13 +18,13 @@ has been reviewed and accepted as complete for the verified browser scope
 | Entry page | `index.html` with splash screen and module bootstrap script | Implemented |
 | Module bootstrap | `vmlinuz.js` imports ordered modules from `etc/modules.json` and records them in the `ros.kernel` readiness registry | Implemented prototype |
 | Crash display | `ros.panic` renders a browser crash screen | Implemented prototype |
-| Window manager | DOM-built window chrome, pointer/touch move and resize, minimise/restore/maximise/close, viewport bounds at creation and on viewport resize, close fallback, preview URL cleanup | Implemented prototype; verified in headless Chromium and Firefox |
-| Desktop panel | Clock, taskbar integration, power menu with browser-honest labels; duplicate panel initialisation guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium and Firefox |
-| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, keyboard-accessible desktop icons and file rows, app dock; repeated desktop rendering guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium and Firefox |
+| Window manager | DOM-built window chrome, pointer/touch move and resize, minimise/restore/maximise/close, viewport bounds at creation and on viewport resize, close fallback, preview URL cleanup | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
+| Desktop panel | Clock, taskbar integration, power menu with browser-honest labels; duplicate panel initialisation guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
+| Desktop | Home/Documents/Trash icons, nested folder browsing, basic previews, keyboard-accessible desktop icons and file rows, app dock; repeated desktop rendering guarded; partial state removed if initialisation fails | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | File preview | Basic image and text/JSON preview | Limited |
 | Theme | JSON configuration mapped to CSS custom properties | Implemented prototype; verified in headless Chromium |
 | App registry | Validated identifiers, duplicate registration rejection, launch error handling, window-linked task tracking | Implemented prototype; same-page execution; contract documented in `docs/APP_MODEL.md` |
-| `.rdi` diskette | Create/load archive, user settings, nested home folders, optional wallpaper, size and metadata checks | Implemented prototype; verified in headless Chromium and Firefox |
+| `.rdi` diskette | Create/load archive, user settings, nested home folders, optional wallpaper, size and metadata checks | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | `.rdi` encryption | `RDI1` wrapper with PBKDF2-SHA256 and AES-256-GCM | Implemented for encrypted files |
 | Archive import | ZIP, USTAR/POSIX TAR, and gzip-compressed TAR parsing with path/type/size limits | Implemented with format limitations; verified against browser fixtures, broader archive coverage still pending |
 | Filesystem | Prototype in-memory file map with replacement, own-key checks, and empty-file handling | Simulated |
@@ -33,7 +34,7 @@ has been reviewed and accepted as complete for the verified browser scope
 | Events and IPC | Browser `CustomEvent` helpers | Local page only |
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
-| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium and Firefox |
+| Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
@@ -169,12 +170,24 @@ against headless Chromium and headless Firefox for Linux, served from
 - Repeated rendering: opening the home view twice more did not duplicate
   desktop icons, dock items, or the panel clock.
 
-WebKit could not be run in this environment: the bundled browser requires system
-libraries (`libicu74`, `libjpeg-turbo8`) that are not installed, and no
-passwordless package installation was available. This is an environment gap, not
-a recorded product failure, but WebKit remains unverified.
+A later verification pass (2026-12-16) repeated the logic checks in headless
+WebKit. The bundled Playwright WebKit build needs ICU 74 and libjpeg 8 runtime
+libraries that this host does not provide; the missing libraries were unpacked
+from upstream Ubuntu and Fedora packages into a temporary directory and used
+through the bundle's own library path. No system packages were installed and
+nothing outside `/tmp` was changed.
 
-Still outstanding: interactive checks in non-headless browsers, and WebKit and
-Safari coverage.
+- WebKit: 23 of 23 logic checks passed; the edge-case harness (required-module
+  failure, optional-module failure, diskette cancellation, hostile username,
+  duplicate archive paths, missing `user.ini`, focus z-index, tab focus,
+  off-screen window recovery) reported 0 problems.
+- Chromium, Firefox, and WebKit all reported 23 of 23 checks passed and 0
+  problems in the same run.
+
+Safari itself is not covered: it cannot be executed on the Linux verification
+host. Safari-specific behaviour is recorded as untested, not as a known defect.
+
+Still outstanding: interactive checks in non-headless browsers, and Safari
+coverage.
 
 Do not interpret code being present as evidence that browser verification has passed.

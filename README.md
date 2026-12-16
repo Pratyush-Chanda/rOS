@@ -79,7 +79,7 @@ Then open `http://localhost:8000/` in a modern browser. A local HTTP origin is p
 
 This is a development serving method, not a production deployment guide. The current prototype has not yet been packaged as a host-managed service.
 
-To run the browser-side logic checks, open `http://localhost:8000/tests/run.html` in the same browser.
+To run the browser-side logic checks, open `http://localhost:8000/tests/run.html` in the same browser. The prototype has been verified in headless Chromium, Firefox, and WebKit; Safari is untested because it cannot run on a Linux host.
 
 ## Documentation
 
