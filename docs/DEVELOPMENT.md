@@ -113,6 +113,26 @@ and `ros:ui:start` has been dispatched.
 | `lib/desktop/panel.js` | Panel, clock, taskbar, power menu |
 | `tests/run.html`, `tests/run.js` | Browser-side logic test runner |
 
+## 4.1 Host service
+
+The host service lives in `host/` and needs Node.js 20 or newer. It has no npm
+dependencies, so there is no install step:
+
+```sh
+node host/server.js                       # 127.0.0.1:8787
+node host/server.js --config rosd.json    # with a configuration file
+cd host && node --test test/*.test.js     # the test suite
+```
+
+On first start the service creates `<stateDir>/credentials.json` with mode `0600` and one
+bootstrap user named `admin`, and prints the generated password once. Change it before
+using the service.
+
+The desktop reaches the service through `ros.hostclient`
+(`initrd/init/modules/hostclient.js`); the System Status window is
+`lib/desktop/hoststatus.js`. The browser origin must appear in the service's
+`allowedOrigins` configuration, otherwise every request is refused with `origin_rejected`.
+
 ## 5. Browser logic checks
 
 With the local HTTP server running, open `http://localhost:8000/tests/run.html`. The page exercises the INI parser, in-memory filesystem replacement, bounded ZIP/TAR archive handling, the cache, temporary mounts, events, IPC, and the application and task lifecycle. It reports individual passes and failures in the browser. This runner is not wired into CI and does not exercise the complete desktop interface.

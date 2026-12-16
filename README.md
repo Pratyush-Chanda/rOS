@@ -46,6 +46,9 @@ The current implementation is a JavaScript browser application with an OS-inspir
 - An `.rdi` personal diskette workflow that creates or loads an archive, with password-based AES-GCM encryption for encrypted `.rdi` files.
 - A small in-memory filesystem API, cache, event helper, message bus, and simulated process information.
 - An optional Tauri detection module that degrades when it is running in a normal browser.
+- An optional host service (`host/`, Node.js, no npm dependencies) that exposes a narrow,
+  authenticated, loopback-only API for read-only host information, together with a browser
+  client and a System Status window that distinguish live, stale, and unavailable data.
 
 These are prototype features. The current `ros.fs` is an in-memory JavaScript object, `ros.proc` is simulated information, and applications registered through `ros.apps` execute JavaScript callbacks in the same page context. They are not host filesystem, operating-system process, or application-isolation facilities.
 

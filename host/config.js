@@ -1,0 +1,170 @@
+/**
+ * Configuration loading and validation for the rOS host service.
+ *
+ * The service takes a JSON configuration file. Every key has a default, so an empty
+ * object is a valid configuration. Invalid values are rejected at startup rather than
+ * being silently coerced.
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+
+export const DEFAULT_CONFIG = Object.freeze({
+  host: "127.0.0.1",
+  port: 8787,
+  allowedOrigins: ["http://localhost:8000", "http://127.0.0.1:8000"],
+  logLevel: "info",
+  logFile: null,
+  stateDir: "state",
+  storageRoots: [],
+  session: {
+    lifetimeSeconds: 3600,
+    idleTimeoutSeconds: 900,
+    maxPerUser: 32,
+  },
+  limits: {
+    maxRequestBytes: 1048576,
+    maxResponseBytes: 8388608,
+    ratePerMinute: 120,
+  },
+});
+
+const LOG_LEVELS = ["debug", "info", "warn", "error"];
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requireInteger(value, name, { min, max }) {
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`Configuration value "${name}" must be an integer between ${min} and ${max}`);
+  }
+  return value;
+}
+
+function validateOrigins(origins) {
+  if (!Array.isArray(origins) || origins.length === 0) {
+    throw new Error('Configuration value "allowedOrigins" must be a non-empty array');
+  }
+  for (const origin of origins) {
+    if (typeof origin !== "string" || !/^https?:\/\/[^/\s]+$/.test(origin)) {
+      throw new Error(`Configuration value "allowedOrigins" contains an invalid origin: ${String(origin)}`);
+    }
+  }
+  return [...origins];
+}
+
+function validateRoots(roots) {
+  if (!Array.isArray(roots)) {
+    throw new Error('Configuration value "storageRoots" must be an array');
+  }
+  return roots.map((root, index) => {
+    if (!isPlainObject(root)) {
+      throw new Error(`Configuration value "storageRoots[${index}]" must be an object`);
+    }
+    if (typeof root.path !== "string" || !path.isAbsolute(root.path)) {
+      throw new Error(`Configuration value "storageRoots[${index}].path" must be an absolute path`);
+    }
+    if (root.readOnly !== undefined && typeof root.readOnly !== "boolean") {
+      throw new Error(`Configuration value "storageRoots[${index}].readOnly" must be a boolean`);
+    }
+    return {
+      id: typeof root.id === "string" && root.id ? root.id : `root-${index}`,
+      path: path.resolve(root.path),
+      readOnly: root.readOnly === true,
+      label: typeof root.label === "string" ? root.label : root.id ?? `root-${index}`,
+    };
+  });
+}
+
+function merge(base, override) {
+  const result = { ...base };
+  for (const [key, value] of Object.entries(override ?? {})) {
+    if (isPlainObject(value) && isPlainObject(base[key])) {
+      result[key] = merge(base[key], value);
+    } else {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
+/**
+ * Build a validated configuration object from a plain object.
+ * Throws an Error describing the first invalid value.
+ */
+export function validateConfig(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error("Configuration must be a JSON object");
+  }
+  const merged = merge(DEFAULT_CONFIG, raw);
+
+  if (typeof merged.host !== "string" || !merged.host) {
+    throw new Error('Configuration value "host" must be a non-empty string');
+  }
+  if (merged.host !== "127.0.0.1" && merged.host !== "localhost" && merged.host !== "::1") {
+    throw new Error(
+      `Configuration value "host" must be a loopback address in this release; received "${merged.host}". ` +
+        "Remote access is not implemented yet (see docs/DEPLOYMENT.md)."
+    );
+  }
+  // Port 0 asks the operating system for an ephemeral port; it is used by the tests.
+  requireInteger(merged.port, "port", { min: 0, max: 65535 });
+  validateOrigins(merged.allowedOrigins);
+
+  if (!LOG_LEVELS.includes(merged.logLevel)) {
+    throw new Error(`Configuration value "logLevel" must be one of: ${LOG_LEVELS.join(", ")}`);
+  }
+  if (merged.logFile !== null && typeof merged.logFile !== "string") {
+    throw new Error('Configuration value "logFile" must be a string path or null');
+  }
+  if (typeof merged.stateDir !== "string" || !merged.stateDir) {
+    throw new Error('Configuration value "stateDir" must be a non-empty string');
+  }
+
+  requireInteger(merged.session.lifetimeSeconds, "session.lifetimeSeconds", { min: 60, max: 86400 });
+  requireInteger(merged.session.idleTimeoutSeconds, "session.idleTimeoutSeconds", { min: 60, max: 86400 });
+  requireInteger(merged.session.maxPerUser, "session.maxPerUser", { min: 1, max: 256 });
+
+  requireInteger(merged.limits.maxRequestBytes, "limits.maxRequestBytes", { min: 1024, max: 64 * 1024 * 1024 });
+  requireInteger(merged.limits.maxResponseBytes, "limits.maxResponseBytes", { min: 1024, max: 64 * 1024 * 1024 });
+  requireInteger(merged.limits.ratePerMinute, "limits.ratePerMinute", { min: 1, max: 100000 });
+
+  return {
+    host: merged.host,
+    port: merged.port,
+    allowedOrigins: validateOrigins(merged.allowedOrigins),
+    logLevel: merged.logLevel,
+    logFile: merged.logFile ? path.resolve(merged.logFile) : null,
+    stateDir: path.resolve(merged.stateDir),
+    storageRoots: validateRoots(merged.storageRoots),
+    session: { ...merged.session },
+    limits: { ...merged.limits },
+  };
+}
+
+/**
+ * Read and validate a configuration file. A missing file yields the defaults.
+ */
+export function loadConfig(filePath) {
+  if (!filePath) {
+    return validateConfig({});
+  }
+  const resolved = path.resolve(filePath);
+  let text;
+  try {
+    text = fs.readFileSync(resolved, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") {
+      return validateConfig({});
+    }
+    throw error;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`Configuration file ${resolved} is not valid JSON: ${error.message}`);
+  }
+  return validateConfig(parsed);
+}

@@ -86,9 +86,35 @@ The terms `vmlinuz`, `kernel`, and `initrd` are currently part of the project's 
 - `power.js` performs browser-level restart/close behaviour.
 - `tauri.js` detects an optional Tauri environment and exposes a limited window-control interface when available.
 
-## 4. Intended host services
+## 4. Host services
 
-### rOS Core
+### Contract documents
+
+The host-platform contract is written down in four documents. They are **proposed** until
+the matching code is implemented and verified:
+
+- [API.md](API.md) — the versioned local API: endpoint catalogue, error envelope,
+  authentication, CSRF, origin rules, permission vocabulary, limits, and versioning.
+- [HOST_SERVICE.md](HOST_SERVICE.md) — service responsibilities, trust boundaries, the
+  threat model, and the privilege model.
+- [IDENTITY.md](IDENTITY.md) — identity model, sessions, authentication, CSRF protection,
+  and API authorisation.
+- [DEPLOYMENT.md](DEPLOYMENT.md) — installation, configuration, logging, upgrade
+  expectations, and how remote access will be added later.
+
+### Implemented service (Stage 2)
+
+`host/` contains `rosd`, the first part of this architecture: an unprivileged, loopback-only
+Node.js service with no npm dependencies. It implements the session endpoints, the read-only
+host information endpoints, and the audit event stream from the API catalogue. It performs no
+arbitrary command execution and exposes no general-purpose shell. The browser-side client is
+`initrd/init/modules/hostclient.js` (`ros.hostclient`), and the System Status window is
+`lib/desktop/hoststatus.js`. The storage broker, permission service, and application manager
+below are still to be implemented.
+
+### Intended services
+
+#### rOS Core
 
 Responsibilities:
 - Authenticate users and issue scoped sessions.
@@ -99,7 +125,7 @@ Responsibilities:
 
 It must not provide arbitrary shell execution to the browser.
 
-### Storage broker
+#### Storage broker
 
 Responsibilities:
 - Expose only administrator-configured roots.
@@ -110,7 +136,7 @@ Responsibilities:
 
 The browser must not receive arbitrary host paths plus unrestricted filesystem access.
 
-### Permission service
+#### Permission service
 
 Every privileged operation should have a clear subject, object, action, and decision. For example:
 
@@ -121,7 +147,7 @@ Every privileged operation should have a clear subject, object, action, and deci
 
 Default to deny. Permissions should be explicit, visible to the owner, revocable, and enforced by the service that performs the operation.
 
-### Application manager
+#### Application manager
 
 The application manager will own app metadata, installation state, permissions, lifecycle, health, and runtime adapters. The UI should communicate through the rOS API rather than talking directly to Docker or Podman.
 

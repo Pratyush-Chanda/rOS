@@ -9,7 +9,10 @@ has been reviewed and accepted as complete for the verified browser scope
 (Chromium, Firefox, and WebKit); Safari itself cannot be executed on the Linux
 verification host and remains untested.
 
-**Platform state:** the Linux-hosted rOS service architecture is planned, not implemented.
+**Platform state:** Stage 1 (the host-platform contract) is written and Stage 2 (rOS Core
+and read-only host integration) is implemented as `host/`, an unprivileged, loopback-only
+Node.js service with no npm dependencies. The storage broker, permission service, application
+manager, and container runtime are not implemented.
 
 ## Implemented in the current repository
 
@@ -34,6 +37,11 @@ verification host and remains untested.
 | Events and IPC | Browser `CustomEvent` helpers | Local page only |
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
+| Host service (`rosd`) | `host/`: HTTP service on 127.0.0.1, session cookie authentication, CSRF and origin enforcement, default-deny permission checks, structured logs, append-only audit stream, read-only host information endpoints | Implemented prototype; verified by `node --test` (29 checks) and by a browser end-to-end check |
+| Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2 are implemented, later ones are planned |
+| Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
+| Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
+| System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
@@ -80,12 +88,11 @@ These limits and format behaviours have been exercised against browser fixtures 
 
 The following platform capabilities are not currently present:
 
-- Linux host daemon or service.
 - Real host filesystem access or storage broker.
-- User authentication or multi-user administration.
-- Server-side permission enforcement.
+- Multi-user administration and role management.
+- Per-user and per-application grants, review, and revocation.
 - Real host process/service management.
-- Host CPU, memory, disk, or device monitoring.
+- Host device monitoring and hardware policy.
 - Isolated third-party application execution.
 - Application catalogue, package manager, or signed app distribution.
 - Docker, Podman, OCI runtime, or Compose integration.
@@ -94,7 +101,10 @@ The following platform capabilities are not currently present:
 
 ## Deferred
 
-Container execution and the larger host-platform enhancements are deliberately deferred until the existing browser-desktop baseline in Stage 0 of `PLAN.md` is complete and reviewed. That review is recorded in `PLAN.md`; the later stages, including any container work, still require the maintainer's acceptance before they begin.
+Container execution (Stage 5) stays deferred until the storage, permission, and application
+stages have a reviewed security design, as recorded in `PLAN.md`. Remote access to the host
+service is not implemented; the service binds to loopback only and rejects any other bind
+address.
 
 ## Verification status
 
@@ -186,6 +196,31 @@ nothing outside `/tmp` was changed.
 
 Safari itself is not covered: it cannot be executed on the Linux verification
 host. Safari-specific behaviour is recorded as untested, not as a known defect.
+
+### Host service verification (Stage 2)
+
+Run against the current checkout with Node.js v22:
+
+- `cd host && node --test test/*.test.js` — 29 checks, 0 failures. They cover
+  configuration validation (a non-loopback bind host, an invalid port, and an invalid
+  origin entry are all rejected), scrypt password verification, cookie parsing and
+  issuance, CSRF comparison, origin checks, default-deny permission evaluation, rate
+  limiting, route matching, and the live service: the health endpoint without a session,
+  a rejected unauthenticated request, a rejected wrong-password login, a permitted
+  request after login, a state-changing request refused without a CSRF token, a request
+  refused with a disallowed origin, a state-changing request refused with no origin, a
+  permission denial with the reason recorded in the audit stream, a 404 for an unknown
+  endpoint, a 404 outside `/api/v1`, a 413 for an oversized body, a 400 for malformed
+  JSON, and a rejected fake session cookie.
+- Browser end-to-end check against a running `rosd` on 127.0.0.1:8787: sign-in returned a
+  live session; the System Status window showed six live rows with real host identity,
+  uptime, CPU, memory, disk, and service health, each with an update timestamp; a wrong
+  password returned `unauthenticated`.
+- Browser check with no service running: `ros.hostclient.get(...)` returned the
+  `unavailable` state with reason `service_unreachable`, and the window reported the
+  service as unavailable rather than showing stale data as live.
+- The full browser harness was re-run after the new modules were added: 23 of 23 logic
+  checks pass in headless Chromium, Firefox, and WebKit, with 0 problems.
 
 Still outstanding: interactive checks in non-headless browsers, and Safari
 coverage.

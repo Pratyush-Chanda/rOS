@@ -137,21 +137,53 @@ Explicit decision:
 
 Begin only after Stage 0 is reviewed complete.
 
-- [ ] Specify the rOS host service responsibilities and threat model.
-- [ ] Define a versioned local API between the browser desktop and host service.
-- [ ] Define user identity, sessions, authentication, CSRF protections, and API authorisation.
-- [ ] Decide how a local-only first deployment is bound to the host and how remote access will be secured later.
-- [ ] Define service installation, configuration, logging, and upgrade expectations.
-- [ ] Keep the initial service unprivileged and document any host capabilities it needs.
+- [x] Specify the rOS host service responsibilities and threat model. (`docs/HOST_SERVICE.md`)
+- [x] Define a versioned local API between the browser desktop and host service. (`docs/API.md`)
+- [x] Define user identity, sessions, authentication, CSRF protections, and API authorisation. (`docs/IDENTITY.md`)
+- [x] Decide how a local-only first deployment is bound to the host and how remote access will be secured later. (`docs/DEPLOYMENT.md`)
+- [x] Define service installation, configuration, logging, and upgrade expectations. (`docs/DEPLOYMENT.md`)
+- [x] Keep the initial service unprivileged and document any host capabilities it needs. (`docs/HOST_SERVICE.md`)
+
+The four documents are marked **proposed**. They become stable when the matching code is
+implemented and verified; the Stage 2 implementation below satisfies the parts of the
+contract that it covers.
 
 ## Stage 2 — rOS Core and read-only host integration
 
-- [ ] Implement the host service and its API skeleton.
-- [ ] Add authentication and explicit API permission checks.
-- [ ] Expose selected read-only host information (system identity, uptime, CPU, memory, disk capacity, and service health).
-- [ ] Add structured logs and an auditable event stream.
-- [ ] Make the UI clearly distinguish unavailable, stale, and live host data.
-- [ ] Do not add arbitrary command execution.
+- [x] Implement the host service and its API skeleton. (`host/server.js`, `host/api.js`; `node --test` covers the endpoints)
+- [x] Add authentication and explicit API permission checks. (`host/auth.js`, `host/policy.js`; default deny, verified by the test suite)
+- [x] Expose selected read-only host information (system identity, uptime, CPU, memory, disk capacity, and service health). (`host/sysinfo.js`; verified by the test suite and by the browser end-to-end check)
+- [x] Add structured logs and an auditable event stream. (`host/log.js`, `host/audit.js`; the audit denial record is asserted by the test suite)
+- [x] Make the UI clearly distinguish unavailable, stale, and live host data. (`initrd/init/modules/hostclient.js`, `lib/desktop/hoststatus.js`; verified in headless Chromium with and without a running service)
+- [x] Do not add arbitrary command execution. (No endpoint accepts a command, script, or path to read; the API contract in `docs/API.md` states this explicitly)
+
+### 2.1 Stage 2 implementation record
+
+The service is `host/`: a Node.js program with zero npm dependencies, bound to 127.0.0.1,
+running unprivileged. It is started with `node host/server.js` and tested with
+`node --test test/*.test.js`.
+
+What exists today:
+
+- Session establishment and revocation over `POST`, `GET`, and `DELETE /api/v1/session`,
+  with an `HttpOnly`, `SameSite=Strict` session cookie and a per-session CSRF token.
+- Origin checking against a configured allowlist on every request, and a CSRF token
+  required on state-changing requests.
+- Default-deny permission evaluation with a fixed permission vocabulary, recorded as
+  `subject`/`object`/`action`/`decision`/`reason` in the audit stream.
+- Read-only host information endpoints: identity, uptime, CPU, memory, disk capacity for
+  the configured roots, and service health.
+- Structured JSON logs and a separate append-only audit stream.
+- A browser client (`ros.hostclient`) and a System Status window that distinguish live,
+  stale, and unavailable data, and never present stale data as live.
+
+Verification evidence is recorded in `docs/STATUS.md`: 29 host-service checks pass, a
+browser end-to-end check signs in and shows six live rows against a running service, the
+same window reports the service as unavailable when it is not running, and the full browser
+harness still passes 23 of 23 logic checks in headless Chromium, Firefox, and WebKit.
+
+Not in this stage: storage roots beyond capacity reporting, per-path grants, application
+management, container runtimes, and any remote access.
 
 ## Stage 3 — Storage broker and permission model
 

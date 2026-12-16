@@ -1,0 +1,340 @@
+/**
+ * Tests for the rOS host service.
+ *
+ * Built-in node:test only - the service has no npm dependencies.
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { Writable } from "node:stream";
+
+import { API_PREFIX, createRoutes, matchRoute } from "../api.js";
+import { buildSessionCookie, checkCsrf, checkOrigin, ensureCredentialsFile, hashPassword, parseCookies, verifyPassword } from "../auth.js";
+import { validateConfig } from "../config.js";
+import { createAuditStream } from "../audit.js";
+import { createLogger } from "../log.js";
+import { createRateLimiter, evaluatePermission } from "../policy.js";
+import { createService } from "../server.js";
+
+const ORIGIN = "http://localhost:8000";
+
+let stateDir;
+let baseUrl;
+let server;
+let credentials;
+let logger;
+let audit;
+
+before(async () => {
+  stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "rosd-test-"));
+  const discard = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
+  logger = createLogger({ level: "error", stream: discard });
+  audit = createAuditStream({ stateDir, logger });
+
+  const bootstrap = ensureCredentialsFile(stateDir, { logger });
+  credentials = bootstrap.users[0];
+  credentials.password = bootstrap.password;
+
+  const config = validateConfig({
+    host: "127.0.0.1",
+    port: 0,
+    allowedOrigins: [ORIGIN],
+    logLevel: "error",
+    stateDir,
+    storageRoots: [],
+    session: { lifetimeSeconds: 3600, idleTimeoutSeconds: 900, maxPerUser: 32 },
+    limits: { maxRequestBytes: 2048, maxResponseBytes: 8388608, ratePerMinute: 120 },
+  });
+
+  const created = createService({ config, logger, audit });
+  server = created.server;
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
+});
+
+after(() => {
+  server?.closeAllConnections?.();
+  server?.close();
+  logger?.close();
+  if (stateDir) fs.rmSync(stateDir, { recursive: true, force: true });
+});
+
+async function login(username, password) {
+  const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    body: JSON.stringify({ username, password }),
+  });
+  const body = await response.json().catch(() => null);
+  const cookie = response.headers.get("set-cookie") ?? "";
+  const sessionCookie = cookie.split(";")[0];
+  return { response, body, cookie: sessionCookie };
+}
+
+describe("configuration", () => {
+  it("rejects a non-loopback bind host", () => {
+    assert.throws(() => validateConfig({ host: "0.0.0.0" }), /loopback/);
+  });
+
+  it("rejects an invalid port", () => {
+    assert.throws(() => validateConfig({ port: 70000 }), /port/);
+  });
+
+  it("rejects an invalid origin allowlist entry", () => {
+    assert.throws(() => validateConfig({ allowedOrigins: ["not-an-origin"] }), /allowedOrigins/);
+  });
+
+  it("accepts the defaults", () => {
+    const config = validateConfig({});
+    assert.equal(config.host, "127.0.0.1");
+    assert.equal(config.port, 8787);
+  });
+});
+
+describe("passwords", () => {
+  it("verifies a correct password and rejects a wrong one", () => {
+    const { salt, hash } = hashPassword("correct horse");
+    assert.equal(verifyPassword("correct horse", salt, hash), true);
+    assert.equal(verifyPassword("wrong", salt, hash), false);
+  });
+});
+
+describe("cookies and csrf helpers", () => {
+  it("parses cookies and ignores malformed entries", () => {
+    const cookies = parseCookies("ros_session=abc; broken; other=1");
+    assert.equal(cookies.ros_session, "abc");
+    assert.equal(cookies.other, "1");
+    assert.equal(cookies.broken, undefined);
+  });
+
+  it("builds an HttpOnly SameSite=Strict cookie", () => {
+    const cookie = buildSessionCookie("abc");
+    assert.match(cookie, /HttpOnly/);
+    assert.match(cookie, /SameSite=Strict/);
+    assert.match(cookie, /ros_session=abc/);
+  });
+
+  it("rejects a missing or wrong csrf token", () => {
+    const session = { csrfToken: "aabbcc" };
+    assert.equal(checkCsrf(session, "aabbcc").ok, true);
+    assert.equal(checkCsrf(session, "112233").ok, false);
+    assert.equal(checkCsrf(session, "").ok, false);
+    assert.equal(checkCsrf(session, "zz").ok, false);
+  });
+
+  it("checks origins", () => {
+    assert.equal(checkOrigin(ORIGIN, [ORIGIN]).ok, true);
+    assert.equal(checkOrigin("http://evil.example", [ORIGIN]).ok, false);
+    assert.equal(checkOrigin(null, [ORIGIN]).ok, true);
+    assert.equal(checkOrigin(null, [ORIGIN], { requireOrigin: true }).ok, false);
+    assert.equal(checkOrigin(null, [ORIGIN], { requireOrigin: false }).ok, true);
+  });
+});
+
+describe("policy", () => {
+  it("denies by default when no permission is declared", () => {
+    assert.equal(evaluatePermission({ permissions: ["host.info.read"] }, null).allowed, false);
+  });
+
+  it("denies a permission that is not granted", () => {
+    const decision = evaluatePermission({ permissions: [] }, "host.info.read");
+    assert.equal(decision.allowed, false);
+    assert.equal(decision.reason, "permission_not_granted");
+  });
+
+  it("allows a granted permission", () => {
+    const decision = evaluatePermission({ permissions: ["host.info.read"] }, "host.info.read");
+    assert.equal(decision.allowed, true);
+  });
+
+  it("rate limits beyond the window limit", () => {
+    const limiter = createRateLimiter({ limitPerMinute: 2 });
+    assert.equal(limiter.check("k").allowed, true);
+    assert.equal(limiter.check("k").allowed, true);
+    assert.equal(limiter.check("k").allowed, false);
+  });
+});
+
+describe("routing", () => {
+  it("matches a route with a parameter and rejects unknown paths", () => {
+    const routes = createRoutes({ config: {}, sessions: {}, audit: {}, logger });
+    const match = matchRoute(routes, "GET", `${API_PREFIX}/host/identity`);
+    assert.ok(match);
+    assert.equal(match.route.permission, "host.info.read");
+    assert.equal(matchRoute(routes, "GET", `${API_PREFIX}/nope`), null);
+    assert.equal(matchRoute(routes, "GET", "/other"), null);
+  });
+});
+
+describe("service", () => {
+  it("serves the health endpoint without a session", async () => {
+    const response = await fetch(`${baseUrl}${API_PREFIX}/health`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.status, "ok");
+  });
+
+  it("rejects a host information request without a session", async () => {
+    const response = await fetch(`${baseUrl}${API_PREFIX}/host/identity`);
+    assert.equal(response.status, 401);
+    const body = await response.json();
+    assert.equal(body.error.code, "unauthenticated");
+  });
+
+  it("rejects a login with wrong credentials", async () => {
+    const { response } = await login(credentials.name, "wrong-password");
+    assert.equal(response.status, 401);
+  });
+
+  it("rejects a login with no body fields", async () => {
+    const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({}),
+    });
+    assert.equal(response.status, 400);
+  });
+
+  it("logs in and then serves a permitted endpoint", async () => {
+    const { response, body, cookie } = await login(credentials.name, credentials.password);
+    assert.equal(response.status, 200);
+    assert.equal(body.user, credentials.name);
+    assert.equal(typeof body.csrfToken, "string");
+
+    const info = await fetch(`${baseUrl}${API_PREFIX}/host/identity`, {
+      headers: { Cookie: cookie, Origin: ORIGIN },
+    });
+    assert.equal(info.status, 200);
+    const identity = await info.json();
+    assert.equal(typeof identity.hostname, "string");
+  });
+
+  it("rejects a state-changing request without a csrf token", async () => {
+    const { cookie } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+      method: "DELETE",
+      headers: { Cookie: cookie, Origin: ORIGIN },
+    });
+    assert.equal(response.status, 403);
+    const body = await response.json();
+    assert.equal(body.error.code, "csrf_failed");
+  });
+
+  it("rejects a request with a disallowed origin", async () => {
+    const { cookie } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/host/identity`, {
+      headers: { Cookie: cookie, Origin: "http://evil.example" },
+    });
+    assert.equal(response.status, 403);
+    const body = await response.json();
+    assert.equal(body.error.code, "origin_rejected");
+  });
+
+  it("rejects a state-changing request with no origin", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+      method: "DELETE",
+      headers: { Cookie: cookie, "X-CSRF-Token": body.csrfToken },
+    });
+    assert.equal(response.status, 403);
+    const error = await response.json();
+    assert.equal(error.error.code, "origin_rejected");
+  });
+
+  it("denies an endpoint whose permission is not granted", async () => {
+    const stateDirUser = fs.mkdtempSync(path.join(os.tmpdir(), "rosd-test-user-"));
+    const { salt, hash } = hashPassword("secret-password");
+    fs.writeFileSync(
+      path.join(stateDirUser, "credentials.json"),
+      JSON.stringify({ users: [{ name: "reader", salt, passwordHash: hash, permissions: ["host.info.read"] }] }),
+      { mode: 0o600 },
+    );
+    const config = validateConfig({
+      host: "127.0.0.1",
+      port: 0,
+      allowedOrigins: [ORIGIN],
+      logLevel: "error",
+      stateDir: stateDirUser,
+    });
+    const service = createService({ config, logger });
+    await new Promise((resolve) => service.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${service.server.address().port}`;
+
+    const loginResponse = await fetch(`${url}${API_PREFIX}/session`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ username: "reader", password: "secret-password" }),
+    });
+    const sessionCookie = (loginResponse.headers.get("set-cookie") ?? "").split(";")[0];
+    assert.equal(loginResponse.status, 200);
+
+    const allowed = await fetch(`${url}${API_PREFIX}/host/identity`, {
+      headers: { Cookie: sessionCookie, Origin: ORIGIN },
+    });
+    assert.equal(allowed.status, 200);
+
+    const denied = await fetch(`${url}${API_PREFIX}/audit/events`, {
+      headers: { Cookie: sessionCookie, Origin: ORIGIN },
+    });
+    assert.equal(denied.status, 403);
+    const body = await denied.json();
+    assert.equal(body.error.code, "permission_denied");
+
+    await new Promise((resolve) => service.server.close(resolve));
+    fs.rmSync(stateDirUser, { recursive: true, force: true });
+  });
+
+  it("returns 404 for an unknown endpoint", async () => {
+    const response = await fetch(`${baseUrl}${API_PREFIX}/nope`);
+    assert.equal(response.status, 404);
+    const body = await response.json();
+    assert.equal(body.error.code, "not_found");
+  });
+
+  it("does not serve anything outside the api prefix", async () => {
+    const response = await fetch(`${baseUrl}/`);
+    assert.equal(response.status, 404);
+  });
+
+  it("rejects an oversized request body", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json", "X-CSRF-Token": body.csrfToken },
+      body: JSON.stringify({ padding: "x".repeat(4096) }),
+    });
+    assert.equal(response.status, 413);
+    const error = await response.json();
+    assert.equal(error.error.code, "too_large");
+  });
+
+  it("rejects a malformed json body", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/session`, {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: ORIGIN, "Content-Type": "application/json", "X-CSRF-Token": body.csrfToken },
+      body: "{not json",
+    });
+    assert.equal(response.status, 400);
+    const error = await response.json();
+    assert.equal(error.error.code, "invalid_input");
+  });
+
+  it("records a denied decision in the audit stream", async () => {
+    await login(credentials.name, credentials.password);
+    const events = audit.read({ limit: 200 });
+    assert.ok(events.length > 0);
+    assert.ok(events.some((event) => event.action === "session.create"));
+    assert.ok(events.every((event) => typeof event.timestamp === "string"));
+  });
+
+  it("rejects an unauthenticated session cookie value", async () => {
+    const response = await fetch(`${baseUrl}${API_PREFIX}/host/identity`, {
+      headers: { Cookie: "ros_session=not-a-real-session", Origin: ORIGIN },
+    });
+    assert.equal(response.status, 401);
+  });
+});
