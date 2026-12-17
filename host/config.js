@@ -54,6 +54,8 @@ function validateOrigins(origins) {
   return [...origins];
 }
 
+const ROOT_KINDS = ["system", "user", "app"];
+
 function validateRoots(roots) {
   if (!Array.isArray(roots)) {
     throw new Error('Configuration value "storageRoots" must be an array');
@@ -68,10 +70,31 @@ function validateRoots(roots) {
     if (root.readOnly !== undefined && typeof root.readOnly !== "boolean") {
       throw new Error(`Configuration value "storageRoots[${index}].readOnly" must be a boolean`);
     }
+    const kind = root.kind ?? "system";
+    if (!ROOT_KINDS.includes(kind)) {
+      throw new Error(`Configuration value "storageRoots[${index}].kind" must be one of: ${ROOT_KINDS.join(", ")}`);
+    }
+    const owner = typeof root.owner === "string" && root.owner ? root.owner : null;
+    if ((kind === "user" || kind === "app") && !owner) {
+      throw new Error(`Configuration value "storageRoots[${index}].owner" is required for a "${kind}" root`);
+    }
+    if (kind === "system" && root.readOnly !== true) {
+      // System configuration is never writable through the storage API.
+      return {
+        id: typeof root.id === "string" && root.id ? root.id : `root-${index}`,
+        path: path.resolve(root.path),
+        readOnly: true,
+        kind,
+        owner,
+        label: typeof root.label === "string" ? root.label : root.id ?? `root-${index}`,
+      };
+    }
     return {
       id: typeof root.id === "string" && root.id ? root.id : `root-${index}`,
       path: path.resolve(root.path),
       readOnly: root.readOnly === true,
+      kind,
+      owner,
       label: typeof root.label === "string" ? root.label : root.id ?? `root-${index}`,
     };
   });

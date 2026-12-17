@@ -9,10 +9,11 @@ has been reviewed and accepted as complete for the verified browser scope
 (Chromium, Firefox, and WebKit); Safari itself cannot be executed on the Linux
 verification host and remains untested.
 
-**Platform state:** Stage 1 (the host-platform contract) is written and Stage 2 (rOS Core
-and read-only host integration) is implemented as `host/`, an unprivileged, loopback-only
-Node.js service with no npm dependencies. The storage broker, permission service, application
-manager, and container runtime are not implemented.
+**Platform state:** Stage 1 (the host-platform contract) is written, Stage 2 (rOS Core
+and read-only host integration) is implemented, and Stage 3 (the storage broker and the
+permission model) is implemented, all as `host/`, an unprivileged, loopback-only Node.js
+service with no npm dependencies. The application manager, the container runtime, and the
+Stage 6 features are not implemented.
 
 ## Implemented in the current repository
 
@@ -38,7 +39,10 @@ manager, and container runtime are not implemented.
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
 | Host service (`rosd`) | `host/`: HTTP service on 127.0.0.1, session cookie authentication, CSRF and origin enforcement, default-deny permission checks, structured logs, append-only audit stream, read-only host information endpoints | Implemented prototype; verified by `node --test` (29 checks) and by a browser end-to-end check |
-| Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2 are implemented, later ones are planned |
+| Storage broker | `host/storage.js`: configured roots with a `system`, `user`, or `app` kind and an owner, path canonicalisation, `O_NOFOLLOW` plus a descriptor check, and read, write, list, and remove operations | Implemented prototype; verified by `node --test` (50 checks) |
+| Permission model | `host/grants.js` and `host/appidentity.js`: per-user and per-app grants over a root and path scope, `read-only` and `read-write` modes, revocation with history, and a registered application identity | Implemented prototype; verified by `node --test` (50 checks) |
+| Permissions window | `lib/desktop/permissions.js` signs in to the host service, lists the visible storage roots and the grants for the signed-in subject, and revokes a grant | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
+| Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2 and Stage 3 are implemented, later ones are planned |
 | Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
@@ -88,9 +92,12 @@ These limits and format behaviours have been exercised against browser fixtures 
 
 The following platform capabilities are not currently present:
 
-- Real host filesystem access or storage broker.
+- Real host filesystem access or storage broker. (Stage 3 implements a storage broker over
+  an explicitly configured list of roots; it is not a general host filesystem view.)
 - Multi-user administration and role management.
-- Per-user and per-application grants, review, and revocation.
+- Per-user and per-application grants, review, and revocation. (Stage 3 implements these for
+  the host service's configured storage roots.)
+- Storage quotas, snapshots, and backup/restore.
 - Real host process/service management.
 - Host device monitoring and hardware policy.
 - Isolated third-party application execution.
@@ -226,3 +233,74 @@ Still outstanding: interactive checks in non-headless browsers, and Safari
 coverage.
 
 Do not interpret code being present as evidence that browser verification has passed.
+
+### Storage broker and permission model verification (Stage 3)
+
+Run against the current checkout with Node.js v22:
+
+- `cd host && node --test test/storage.test.js` — 50 checks, 0 failures. They cover
+  path canonicalisation (absolute paths, `..` segments, control characters, backslashes,
+  percent-encoded text treated as a literal name, and the depth limit); the storage
+  broker (traversal refused, symlink in a parent directory refused, symlinked final
+  component refused, a read-only root refusing a write, create-only refusing to
+  overwrite, an unknown root, and an unknown app identity); the grant store (default
+  deny with no grant, a `read-only` mode refusing a write, an invalid action, an invalid
+  mode, an invalid subject, an unknown root, a nested scope, a sibling prefix that must
+  not match, traversal in a grant scope, user, app, and system separation, revocation
+  and its history, a double revocation, and the grant file mode 0600); the storage
+  and grant API (no grant gives 403, a created grant is listed, the visible roots are
+  returned, a file is read, traversal is refused with 400, a read-only root refuses a
+  write, a `read-write` grant permits a write, a revoked grant refuses the write again,
+  the grant history is returned, an application identity is registered and then listed,
+  `/api/v1/apps` is still free for the Stage 4 catalogue and answers 404, an unknown app
+  identity gives 400, a non-administrator granting to another user gives 403, and the
+  audit stream records `grant.create`, `grant.revoke`, and `storage.read`); and the
+  grant authority rules for a non-administrator (a self-grant over a `system` root is
+  refused with `system_root_requires_admin`, a grant over somebody else's root is
+  refused with `not_root_owner`, the system root still answers 403 afterwards, the owner
+  of an application may use it and revoke that application's grant, and a request that
+  declares an application owned by somebody else is refused with `app_not_owned`).
+- `cd host && node --test test/service.test.js` — 29 checks, 0 failures, so the Stage 2
+  behaviour did not regress.
+- Browser end-to-end check against a running `rosd` on 127.0.0.1:8787 with a `user` root
+  and a read-only `system` root: the desktop started behind a freshly created rDiskette;
+  the Permissions window opened; signing in through the window form returned a live
+  session and the window reported the signed-in user; the grants from an earlier run
+  were cleared; a grant was issued for the signed-in user and appeared in the window as
+  active; a request that declared an unknown application identity was refused with 403
+  and the reason `unknown_app`, while the user grant was still active; pressing
+  **Revoke** in the window revoked the grant, the window reported the revocation and
+  showed the grant as revoked; and the service then answered the covered storage
+  request with 403. This check ran in headless Chromium, Firefox, and WebKit — 14
+  checks per engine, 42 of 42 in total — with no unexpected console errors.
+- The full browser harness was re-run after the new modules were added: 23 of 23 logic
+  checks pass in headless Chromium, Firefox, and WebKit, with 0 problems.
+
+Defects found and fixed during this stage. Two were found by the browser verification:
+the Permissions window cleared its status line on every refresh, which erased the
+"Signed in as" and "Grant revoked" confirmations as soon as they appeared; and the
+route-level error body was a flat `{"error":"code"}` rather than the envelope
+documented in `docs/API.md`. A later review of the Stage 3 code found seven more, all
+fixed and all now covered by the checks above:
+
+- `grants.write` was enough to grant read access to a `system` root to oneself, which
+  reached host-managed configuration without administrator authority. Grant issuance is
+  now limited by root ownership, and a `system` root is reserved for administrators.
+- A grant scope was matched against the raw request path while the broker opened the
+  canonical path, so `./notes.txt` was denied a grant on `notes.txt`. The path is now
+  canonicalised once and the same string is used for both.
+- A request that declared an unknown or unowned application identity silently fell
+  back to the user's own permissions, which let an application inherit the user's
+  grants by misdeclaring itself. Such a request is now refused.
+- An application could never use a `user` root, because the ownership rule only allowed
+  the user itself. An application now acts for the user that owns it, and a grant that
+  could never be honoured is refused at creation time.
+- The `x-ros-app-id` header was not in the CORS allow list, so a browser could never
+  send it and the documented application path was unusable.
+- The Permissions window and the host status window left a `ros:window:closed`
+  listener registered after the window was destroyed.
+- The Permissions window offered **Revoke** for grants the service would refuse, and a
+  delete compared nothing between the inspected file and the unlinked entry.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
+Stage 3 gaps listed in `docs/SECURITY.md`.

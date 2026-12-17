@@ -8,6 +8,8 @@
  */
 
 import { findUser, readCredentials, verifyPassword } from "./auth.js";
+import { APP_ID_HEADER } from "./appidentity.js";
+import { canonicalisePath } from "./storage.js";
 import {
   hostCpu,
   hostDisk,
@@ -23,6 +25,36 @@ function json(body, status = 200, extra = {}) {
   const { headers, ...rest } = extra ?? {};
   return { status, body, headers: headers ?? {}, extra: rest };
 }
+
+/** Map a storage failure reason onto an HTTP status and error code. */
+const STORAGE_ERRORS = {
+  unknown_root: [404, "not_found"],
+  not_found: [404, "not_found"],
+  not_a_directory: [400, "invalid_input"],
+  not_a_file: [400, "invalid_input"],
+  is_a_directory: [400, "invalid_input"],
+  path_traversal: [400, "invalid_input"],
+  absolute_path: [400, "invalid_input"],
+  invalid_path: [400, "invalid_input"],
+  path_too_deep: [400, "invalid_input"],
+  symlink_escape: [403, "permission_denied"],
+  symlink_not_allowed: [403, "permission_denied"],
+  root_read_only: [403, "permission_denied"],
+  root_unavailable: [503, "unavailable"],
+  parent_unavailable: [404, "not_found"],
+  already_exists: [409, "conflict"],
+  entry_changed: [409, "conflict"],
+  too_large: [413, "too_large"],
+  permission_denied: [403, "permission_denied"],
+  write_failed: [500, "internal_error"],
+  delete_failed: [500, "internal_error"],
+};
+
+function storageError(reason) {
+  const [status, code] = STORAGE_ERRORS[reason] ?? [400, "invalid_input"];
+  return json({ error: code, reason }, status);
+}
+
 
 /** Split a path into segments, ignoring empty ones. */
 function segments(pathname) {
@@ -62,6 +94,74 @@ export function matchRoute(routes, method, pathname) {
  */
 export function createRoutes(ctx) {
   const { config, sessions, audit, logger, startedAt, version } = ctx;
+  const { storage, grants, appIdentity } = ctx;
+
+  /**
+   * Determine the subject a storage request acts as.
+   *
+   * A request may declare an application identity with the x-ros-app-id header. The
+   * header is only honoured when the application is registered and owned by the
+   * signed-in user. A declared identity that is unknown or owned by somebody else is
+   * refused outright: falling back to the user subject would let an application
+   * inherit the user's grants by misdeclaring itself.
+   *
+   * Returns { ok: true, subject } or { ok: false, reason }.
+   */
+  function subjectFor(session, headers) {
+    const user = { type: "user", id: session.user };
+    const declared = headers?.[APP_ID_HEADER];
+    if (typeof declared !== "string" || !declared) return { ok: true, subject: user };
+    const app = appIdentity?.get(declared);
+    if (!app) return { ok: false, reason: "unknown_app" };
+    if (app.owner !== session.user) return { ok: false, reason: "app_not_owned" };
+    return { ok: true, subject: { type: "app", id: app.id } };
+  }
+
+  /**
+   * Resolve a root + path and check the grant.
+   *
+   * The path is canonicalised first, so the string that is matched against the grant
+   * scope is exactly the string that the broker will open. Otherwise a request for
+   * "./docs/notes.txt" would be judged against the raw text while the broker opened
+   * "docs/notes.txt".
+   *
+   * Returns { ok: true, relativePath } or { ok: false, response }.
+   */
+  function authorise(session, headers, { rootId, relativePath, action }) {
+    const canonical = canonicalisePath(relativePath ?? "");
+    if (!canonical.ok) return { ok: false, response: storageError(canonical.reason) };
+    const resolved = subjectFor(session, headers);
+    if (!resolved.ok) {
+      audit.record({
+        actor: session.user,
+        action: `storage.${action}`,
+        object: `${rootId}/${canonical.relative}`,
+        decision: "denied",
+        reason: resolved.reason,
+      });
+      return {
+        ok: false,
+        response: json({ error: "permission_denied", reason: resolved.reason }, 403),
+      };
+    }
+    const subject = resolved.subject;
+    const decision = grants.evaluate({ subject, rootId, relativePath: canonical.relative, action });
+    if (!decision.allowed) {
+      audit.record({
+        actor: session.user,
+        action: `storage.${action}`,
+        object: `${rootId}/${canonical.relative}`,
+        decision: "denied",
+        reason: decision.reason,
+      });
+      const status = decision.reason === "unknown_root" ? 404 : 403;
+      return {
+        ok: false,
+        response: json({ error: "permission_denied", reason: decision.reason }, status),
+      };
+    }
+    return { ok: true, relativePath: canonical.relative };
+  }
 
   return [
     {
@@ -187,6 +287,307 @@ export function createRoutes(ctx) {
           since: since && /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : null,
         });
         return json({ events });
+      },
+    },
+
+    // --- Stage 3: storage broker -------------------------------------------------
+
+    {
+      method: "GET",
+      path: `${API_PREFIX}/storage/roots`,
+      permission: "storage.list",
+      handler: ({ session, headers }) => {
+        const resolved = subjectFor(session, headers);
+        if (!resolved.ok) {
+          return json({ error: "permission_denied", reason: resolved.reason }, 403);
+        }
+        const subject = resolved.subject;
+        const visible = storage.roots().filter((root) => {
+          if (root.kind === "user" && root.owner !== subject.id) return false;
+          if (root.kind === "app" && subject.type !== "app") return false;
+          if (root.kind === "app" && root.owner !== subject.id) return false;
+          return grants
+            .list({ subject, rootId: root.id })
+            .some((grant) => !grant.revokedAt);
+        });
+        return json({
+          roots: visible.map((root) => ({
+            id: root.id,
+            label: root.label,
+            kind: root.kind,
+            readOnly: root.readOnly,
+            owner: root.owner,
+          })),
+        });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/storage/entries`,
+      permission: "storage.list",
+      handler: async ({ session, headers, query }) => {
+        const rootId = query.get("root") ?? "";
+        const relativePath = query.get("path") ?? "";
+        const auth = authorise(session, headers, { rootId, relativePath, action: "list" });
+        if (!auth.ok) return auth.response;
+        const result = await storage.list(rootId, auth.relativePath);
+        if (!result.ok) return storageError(result.reason);
+        audit.record({
+          actor: session.user,
+          action: "storage.list",
+          object: `${rootId}/${auth.relativePath}`,
+          decision: "allowed",
+          reason: "grant",
+        });
+        return json({ root: result.root.id, path: result.path, entries: result.entries });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/storage/file`,
+      permission: "storage.read",
+      handler: async ({ session, headers, query }) => {
+        const rootId = query.get("root") ?? "";
+        const relativePath = query.get("path") ?? "";
+        const auth = authorise(session, headers, { rootId, relativePath, action: "read" });
+        if (!auth.ok) return auth.response;
+        const result = await storage.readText(rootId, auth.relativePath);
+        if (!result.ok) return storageError(result.reason);
+        audit.record({
+          actor: session.user,
+          action: "storage.read",
+          object: `${rootId}/${auth.relativePath}`,
+          decision: "allowed",
+          reason: "grant",
+        });
+        return json({
+          root: result.root.id,
+          path: result.path,
+          content: result.content,
+          size: result.size,
+          modifiedAt: result.modifiedAt,
+        });
+      },
+    },
+    {
+      method: "PUT",
+      path: `${API_PREFIX}/storage/file`,
+      permission: "storage.write",
+      handler: async ({ session, headers, query, body }) => {
+        const rootId = query.get("root") ?? "";
+        const relativePath = query.get("path") ?? "";
+        const content = typeof body?.content === "string" ? body.content : null;
+        if (content === null) return json({ error: "invalid_input" }, 400);
+        const auth = authorise(session, headers, { rootId, relativePath, action: "write" });
+        if (!auth.ok) return auth.response;
+        const result = await storage.writeText(rootId, auth.relativePath, content, {
+          createOnly: body?.createOnly === true,
+        });
+        if (!result.ok) return storageError(result.reason);
+        audit.record({
+          actor: session.user,
+          action: "storage.write",
+          object: `${rootId}/${auth.relativePath}`,
+          decision: "allowed",
+          reason: "grant",
+        });
+        return json({ root: result.root.id, path: result.path, size: result.size }, 200);
+      },
+    },
+    {
+      method: "DELETE",
+      path: `${API_PREFIX}/storage/file`,
+      permission: "storage.write",
+      handler: async ({ session, headers, query }) => {
+        const rootId = query.get("root") ?? "";
+        const relativePath = query.get("path") ?? "";
+        const auth = authorise(session, headers, { rootId, relativePath, action: "write" });
+        if (!auth.ok) return auth.response;
+        const result = await storage.remove(rootId, auth.relativePath);
+        if (!result.ok) return storageError(result.reason);
+        audit.record({
+          actor: session.user,
+          action: "storage.delete",
+          object: `${rootId}/${auth.relativePath}`,
+          decision: "allowed",
+          reason: "grant",
+        });
+        return json({ root: result.root.id, path: result.path, deleted: true });
+      },
+    },
+
+    // --- Stage 3: application identities ----------------------------------------
+    // The identity registry is separate from the Stage 4 application catalogue,
+    // which owns /api/v1/apps. An identity is the subject a grant can name.
+
+    {
+      method: "GET",
+      path: `${API_PREFIX}/app-identities`,
+      permission: "apps.read",
+      handler: ({ session }) => {
+        const isAdmin = session.permissions.includes("system.admin");
+        const apps = appIdentity.list().filter((app) => isAdmin || app.owner === session.user);
+        return json({ apps });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/app-identities`,
+      permission: "apps.manage",
+      handler: ({ session, body }) => {
+        const result = appIdentity.register({
+          id: body?.id,
+          owner: session.user,
+          label: body?.label ?? null,
+        });
+        if (!result.ok) return json({ error: "invalid_input", reason: result.reason }, 400);
+        audit.record({
+          actor: session.user,
+          action: "app.register",
+          object: `app:${result.app.id}`,
+          decision: "allowed",
+          reason: "identity_registered",
+        });
+        return json({ app: result.app }, 201);
+      },
+    },
+
+    // --- Stage 3: grants ---------------------------------------------------------
+
+    {
+      method: "GET",
+      path: `${API_PREFIX}/grants`,
+      permission: "grants.read",
+      handler: ({ session, query }) => {
+        const isAdmin = session.permissions.includes("system.admin");
+        const subjectFilter = query.get("subject");
+        const includeRevoked = query.get("includeRevoked") !== "false";
+        let visible = grants.list({ includeRevoked });
+        if (!isAdmin) {
+          // A non-admin only sees grants that belong to them or to their applications.
+          const appIds = new Set(
+            appIdentity.list().filter((app) => app.owner === session.user).map((app) => app.id),
+          );
+          visible = visible.filter(
+            (grant) =>
+              (grant.subject.type === "user" && grant.subject.id === session.user) ||
+              (grant.subject.type === "app" && appIds.has(grant.subject.id)),
+          );
+        }
+        if (subjectFilter) {
+          const [type, id] = subjectFilter.split(":", 2);
+          visible = visible.filter((grant) => grant.subject.type === type && grant.subject.id === id);
+        }
+        return json({ grants: visible });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/grants`,
+      permission: "grants.write",
+      handler: ({ session, body }) => {
+        const isAdmin = session.permissions.includes("system.admin");
+        const subject = body?.subject;
+        if (!subject || typeof subject !== "object") return json({ error: "invalid_input" }, 400);
+        // Only an administrator may grant access to another subject. A caller may
+        // always grant to itself and to an application it owns.
+        if (subject.type === "user") {
+          if (!isAdmin && subject.id !== session.user) {
+            audit.record({
+              actor: session.user,
+              action: "grant.create",
+              object: `subject:${subject.type}:${subject.id}`,
+              decision: "denied",
+              reason: "not_subject_owner",
+            });
+            return json({ error: "permission_denied" }, 403);
+          }
+        } else if (subject.type === "app") {
+          const app = appIdentity.get(subject.id);
+          if (!app) return json({ error: "unknown_app" }, 400);
+          if (!isAdmin && app.owner !== session.user) {
+            audit.record({
+              actor: session.user,
+              action: "grant.create",
+              object: `subject:${subject.type}:${subject.id}`,
+              decision: "denied",
+              reason: "not_subject_owner",
+            });
+            return json({ error: "permission_denied" }, 403);
+          }
+        } else {
+          return json({ error: "invalid_input", reason: "invalid_subject" }, 400);
+        }
+        // The caller may only hand out access to roots it owns. A system root is
+        // host-managed configuration and is reserved for administrators, so that
+        // "grants.write" cannot be used to read it by self-granting.
+        const root = storage.root(body?.rootId);
+        if (!root) return json({ error: "invalid_input", reason: "unknown_root" }, 400);
+        if (!isAdmin && root.kind !== "system" && root.owner !== session.user) {
+          audit.record({
+            actor: session.user,
+            action: "grant.create",
+            object: `subject:${subject.type}:${subject.id}`,
+            decision: "denied",
+            reason: "not_root_owner",
+          });
+          return json({ error: "permission_denied", reason: "not_root_owner" }, 403);
+        }
+        if (!isAdmin && root.kind === "system") {
+          audit.record({
+            actor: session.user,
+            action: "grant.create",
+            object: `subject:${subject.type}:${subject.id}`,
+            decision: "denied",
+            reason: "system_root_requires_admin",
+          });
+          return json({ error: "permission_denied", reason: "system_root_requires_admin" }, 403);
+        }
+        const result = grants.create({
+          subject: { type: subject.type, id: subject.id },
+          object: { rootId: body?.rootId, path: body?.path },
+          actions: body?.actions,
+          mode: body?.mode,
+          reason: body?.reason ?? null,
+          actor: session.user,
+        });
+        if (!result.ok) return json({ error: "invalid_input", reason: result.reason }, 400);
+        return json({ grant: result.grant }, 201);
+      },
+    },
+    {
+      method: "DELETE",
+      path: `${API_PREFIX}/grants`,
+      permission: "grants.write",
+      handler: ({ session, query }) => {
+        const id = query.get("id") ?? "";
+        const isAdmin = session.permissions.includes("system.admin");
+        const existing = grants.list({ includeRevoked: true }).find((grant) => grant.id === id);
+        if (!existing) return json({ error: "not_found" }, 404);
+        // The caller may revoke a grant made to itself, or to an application it owns.
+        const ownedAppIds = new Set(
+          appIdentity.list().filter((app) => app.owner === session.user).map((app) => app.id),
+        );
+        const mayRevoke =
+          isAdmin ||
+          (existing.subject.type === "user" && existing.subject.id === session.user) ||
+          (existing.subject.type === "app" && ownedAppIds.has(existing.subject.id));
+        if (!mayRevoke) {
+          audit.record({
+            actor: session.user,
+            action: "grant.revoke",
+            object: `grant:${id}`,
+            decision: "denied",
+            reason: "not_subject_owner",
+          });
+          return json({ error: "permission_denied" }, 403);
+        }
+        const result = grants.revoke({ id, actor: session.user, reason: query.get("reason") ?? null });
+        if (!result.ok) {
+          const status = result.reason === "not_found" ? 404 : 400;
+          return json({ error: "invalid_input", reason: result.reason }, status);
+        }
+        return json({ grant: result.grant });
       },
     },
   ];

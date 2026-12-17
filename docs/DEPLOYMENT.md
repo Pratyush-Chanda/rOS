@@ -53,6 +53,16 @@ Both shapes require the same server-side authorisation for every API call. The
 CORS allowlist limits which browser pages may talk to the service; it is not a
 permission model and does not replace identity or authorisation checks.
 
+The session cookie is `SameSite=Strict`, so the browser sends it only when the
+desktop and the service share a site. A site is a host name, and `localhost`
+and `127.0.0.1` are different sites. A desktop served from
+`http://localhost:8080` therefore cannot use a service on `http://127.0.0.1:8787`:
+the request reaches the service without the cookie and is answered `401`. Use the
+same host name on both sides — `127.0.0.1` for both, or `localhost` for both — or
+put the desktop and the API behind one reverse proxy, which is the first shape
+above. The service prints a warning at startup for every allowed origin whose
+host name differs from its own.
+
 ## 2. Remote access later
 
 No remote access is implemented yet. The following options have been

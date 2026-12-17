@@ -109,8 +109,41 @@ Node.js service with no npm dependencies. It implements the session endpoints, t
 host information endpoints, and the audit event stream from the API catalogue. It performs no
 arbitrary command execution and exposes no general-purpose shell. The browser-side client is
 `initrd/init/modules/hostclient.js` (`ros.hostclient`), and the System Status window is
-`lib/desktop/hoststatus.js`. The storage broker, permission service, and application manager
-below are still to be implemented.
+`lib/desktop/hoststatus.js`.
+
+### Implemented storage broker and permission model (Stage 3)
+
+The next part of `host/` is the storage broker and the permission model that guards it.
+
+- `host/storage.js` is the storage broker. It works over an explicitly configured list of
+  roots and never over the host filesystem at large. Each root carries an `id`, a host
+  `path`, a `kind` of `system`, `user`, or `app`, an optional `owner`, and a `readOnly`
+  flag; a `system` root is always read-only. Paths are canonicalised before use, and each
+  operation opens the target with `O_NOFOLLOW` and then checks the opened descriptor
+  against the root's real path, so a symlink cannot be substituted between the check and
+  the use.
+- `host/grants.js` is the permission service for storage. A grant names a subject, a root,
+  a path scope, a set of actions (`read`, `write`, `list`), and a mode (`read-only` or
+  `read-write`). A storage request needs both the route permission and an active grant
+  that covers the path, so the API surface and the grant list stay separate controls.
+  The request path is canonicalised once, and the same canonical form is matched
+  against the grant scope and opened by the broker. Revocation keeps the grant in the
+  history with a timestamp and the actor.
+  Ownership keeps the kinds of data apart: a user uses a `user` root it owns, an
+  application acts for the user that owns it, and only the application itself uses an
+  `app` root. Grant issuance is limited too — an administrator may grant over any root,
+  anyone else only over a root they own, and a `system` root is reserved for
+  administrators.
+- `host/appidentity.js` is the application identity registry. An application is registered
+  with an id, an owner, and a label before any grant can name it, and a request may only
+  act as an application whose identity is registered and owned by the signed-in user. A
+  request that declares an unknown or unowned identity is refused rather than falling
+  back to the user's own permissions.
+- `lib/desktop/permissions.js` is the browser-side review and revocation window. It signs
+  in, lists the visible roots and the grants for the signed-in subject, and revokes a
+  grant.
+
+The application manager below is still to be implemented.
 
 ### Intended services
 

@@ -38,7 +38,12 @@ export function verifyPassword(password, saltHex, hashHex) {
  */
 export function ensureCredentialsFile(stateDir, { users = null, logger = null } = {}) {
   const file = path.join(stateDir, "credentials.json");
-  fs.mkdirSync(stateDir, { recursive: true });
+  fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+  try {
+    fs.chmodSync(stateDir, 0o700);
+  } catch {
+    // Best effort: the directory was created with mode 0700 above.
+  }
   if (fs.existsSync(file)) {
     return { path: file, created: false, users: null };
   }
@@ -50,7 +55,18 @@ export function ensureCredentialsFile(stateDir, { users = null, logger = null } 
         name: "admin",
         salt,
         passwordHash: hash,
-        permissions: ["host.info.read", "host.logs.read"],
+        permissions: [
+          "host.info.read",
+          "host.logs.read",
+          "storage.read",
+          "storage.list",
+          "storage.write",
+          "grants.read",
+          "grants.write",
+          "apps.read",
+          "apps.manage",
+          "system.admin",
+        ],
       },
     ],
   };

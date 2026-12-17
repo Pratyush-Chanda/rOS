@@ -23,12 +23,20 @@ const ENDPOINTS = Object.freeze({
   auditEvents: "/api/v1/audit/events",
 });
 
+/** Endpoints used by the permission review window. They are not polled by default. */
+const PERMISSION_ENDPOINTS = Object.freeze({
+  grants: "/api/v1/grants",
+  storageRoots: "/api/v1/storage/roots",
+});
+
 ros.hostclient = {
   STATE,
   endpoints: ENDPOINTS,
+  permissionEndpoints: PERMISSION_ENDPOINTS,
 
   _baseUrl: DEFAULT_BASE_URL,
   _origin: DEFAULT_ORIGIN,
+  _appId: null,
   _csrfToken: null,
   _user: null,
   _permissions: [],
@@ -37,10 +45,28 @@ ros.hostclient = {
   _cache: new Map(),
   _lastError: null,
 
-  configure({ baseUrl, origin } = {}) {
+  configure({ baseUrl, origin, appId } = {}) {
     if (typeof baseUrl === "string" && baseUrl) this._baseUrl = baseUrl.replace(/\/+$/, "");
     if (typeof origin === "string" && origin) this._origin = origin;
-    return { baseUrl: this._baseUrl, origin: this._origin };
+    if (appId === null || appId === undefined) {
+      if (appId === null) this._appId = null;
+    } else if (typeof appId === "string" && appId) {
+      this._appId = appId;
+    }
+    return { baseUrl: this._baseUrl, origin: this._origin, appId: this._appId };
+  },
+
+  /**
+   * Declare the application identity that requests act as.
+   * Passing null clears the declaration and makes requests act as the signed-in user.
+   */
+  setAppIdentity(id) {
+    this._appId = typeof id === "string" && id ? id : null;
+    return this._appId;
+  },
+
+  get appId() {
+    return this._appId;
   },
 
   get baseUrl() {
@@ -203,6 +229,65 @@ ros.hostclient = {
   last(target) {
     const key = Object.prototype.hasOwnProperty.call(ENDPOINTS, target) ? target : target;
     return this._cache.get(key) ?? { state: STATE.UNAVAILABLE, reason: "not_requested" };
+  },
+
+  /**
+   * Perform one request against the service.
+   *
+   * The CSRF token is attached to state-changing requests and stays in memory only.
+   * Returns { ok, status, reason, data } where reason carries the error code from the
+   * service when the request failed.
+   */
+  async request(target, { method = "GET", body = null, appId = undefined } = {}) {
+    const path = ENDPOINTS[target] ?? PERMISSION_ENDPOINTS[target] ?? target;
+    const headers = { Origin: this._origin };
+    if (body !== null) headers["Content-Type"] = "application/json";
+    if (method !== "GET" && method !== "HEAD" && this._csrfToken) {
+      headers["X-CSRF-Token"] = this._csrfToken;
+    }
+    // An application declares its identity explicitly. The service refuses a request
+    // that declares an identity it does not own, rather than acting as the user.
+    const declaredApp = appId === undefined ? this._appId : appId;
+    if (typeof declaredApp === "string" && declaredApp) {
+      headers["X-Ros-App-Id"] = declaredApp;
+    }
+
+    let response;
+    try {
+      response = await fetch(`${this._baseUrl}${path}`, {
+        method,
+        credentials: "include",
+        headers,
+        body: body === null ? undefined : JSON.stringify(body),
+      });
+    } catch {
+      return { ok: false, status: 0, reason: "service_unreachable", data: null };
+    }
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const reason = data?.error?.code ?? `status_${response.status}`;
+      return { ok: false, status: response.status, reason, data };
+    }
+    return { ok: true, status: response.status, reason: null, data };
+  },
+
+  /** List the grants the signed-in user may review. */
+  async listGrants({ includeRevoked = true } = {}) {
+    const query = includeRevoked ? "?includeRevoked=true" : "?includeRevoked=false";
+    return this.request(`${PERMISSION_ENDPOINTS.grants}${query}`);
+  },
+
+  /** List the storage roots the signed-in user may see. */
+  async listStorageRoots() {
+    return this.request(PERMISSION_ENDPOINTS.storageRoots);
+  },
+
+  /** Revoke one grant by id. */
+  async revokeGrant(id, reason = null) {
+    const query = new URLSearchParams({ id: String(id ?? "") });
+    if (reason) query.set("reason", String(reason));
+    return this.request(`${PERMISSION_ENDPOINTS.grants}?${query.toString()}`, { method: "DELETE" });
   },
 
   /** Refresh every documented read-only endpoint once. */

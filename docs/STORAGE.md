@@ -126,35 +126,115 @@ The username is validated as 1–64 characters with no control characters.
 Characters that look like markup are allowed but are stored as plain text and
 rendered with `textContent`; they are never inserted into the page as HTML.
 
-## 3. Intended host storage broker
+## 3. Host storage broker (Stage 3, implemented)
 
-A future rOS host service should expose configured storage roots rather than the entire host filesystem.
+The host service (`host/`) exposes configured storage roots rather than the entire host
+filesystem. The broker is implemented in `host/storage.js`, the grant model in
+`host/grants.js`, and the application identity registry in `host/appidentity.js`.
 
-Example policy (illustrative only):
+### 3.1 Configured roots and ownership
 
-| Application | Resource | Permission |
+Roots are declared in the service configuration and are the only places the broker will
+look. Each root has a kind:
+
+| Kind | Meaning | Who may use it |
 | --- | --- | --- |
-| Media application | `/srv/media/movies` | Read-only |
-| Media application | `/srv/media/series` | Read-only |
-| File manager | `/srv/shared` | Read/write |
-| Any ordinary application | `/etc` | Denied |
-| Any ordinary application | Another user's home | Denied |
+| `system` | Host-managed configuration | Read and list only, for any granted subject; never writable. Only an administrator may hand out a grant over it |
+| `user` | User-private files | The user named in the root's `owner`, and the applications that user owns |
+| `app` | Per-application persistent data | Only the application named in the root's `owner` |
 
-The paths above are examples, not default grants.
+A root without an explicit `kind` is treated as `system`, and a `system` root is always
+read-only. `user` and `app` roots require an `owner`. This keeps application data,
+user-private files, and system configuration apart by construction: a grant for one
+kind never reaches another.
 
-A grant should identify:
-- The user or application receiving access.
-- A configured storage root or managed volume.
-- Permitted operations (list, read, create, update, delete).
-- Whether access is read-only or read/write.
-- Optional limits and expiry.
-- The owner who approved the grant and the relevant audit record.
+An application acts on behalf of the user that owns it, so an application owned by
+`admin` may use a `user` root whose owner is `admin`. It never reaches another user's
+root, and a user never reaches an application's private root directly.
+
+Example configuration:
+
+```json
+{
+  "storageRoots": [
+    { "id": "system", "path": "/srv/ros/config", "kind": "system" },
+    { "id": "documents", "path": "/srv/ros/users/admin", "kind": "user", "owner": "admin" },
+    { "id": "notes-app", "path": "/srv/ros/apps/notes", "kind": "app", "owner": "notes" }
+  ]
+}
+```
+
+### 3.2 Grants
+
+A grant says that a subject (a user or a registered application) may perform actions
+(`read`, `write`, `list`) on a path inside a root. Nothing is granted by default: a
+storage request needs both the route permission and an active grant.
+
+- `object.path` empty means the whole root; otherwise it is a relative path prefix, and
+  the grant covers that path and everything below it.
+- `mode` is `read-only` or `read-write`. A `write` action requires `read-write`, and a
+  read-write grant is refused for a read-only root.
+- Revoked grants are kept with a `revokedAt` timestamp so the history stays reviewable.
+
+The scope is matched against the **canonical** request path — the same string the
+broker opens — so a request for `./notes.txt` is judged by `notes.txt` and not by the
+text the client happened to send.
+
+Who may issue a grant matters as much as what the grant says. An administrator may
+grant over any root. Anyone else may grant only over a root they own, and only to
+themselves or to an application they own. A grant over somebody else's root is
+refused, and a `system` root is reserved for administrators. Without this rule the
+`grants.write` permission would be enough to reach host-managed configuration by
+self-granting.
+
+Grants are stored in `<stateDir>/grants.json` with mode `0600`. Creating and revoking a
+grant is written to the audit stream, and a denied storage operation is recorded with
+its reason.
+
+### 3.3 Application identity
+
+An application acts on the host only when its identity is registered. The registry
+(`<stateDir>/apps.json`) holds the application id and its owner, and is managed through
+`GET` and `POST /api/v1/app-identities`. A request may declare
+`x-ros-app-id`; the header is honoured only for an application that is registered and
+owned by the signed-in user. A declared identity that is unknown or owned by somebody
+else makes the request fail (`403`, reason `unknown_app` or `app_not_owned`) instead
+of falling back to the user's own grants — a silent fallback would let an application
+inherit the user's grants by misdeclaring itself.
+
+The full application manager — manifests, catalogue, install state, lifecycle — is
+Stage 4 work, and it owns `/api/v1/apps`. The identity registry exists now because grants
+need something to point at, so it lives at `/api/v1/app-identities` and leaves the
+catalogue path free.
 
 ## 4. Path safety
 
 The host service must not authorise a path by checking a string prefix alone. It must safely resolve the requested path beneath an approved root and prevent traversal or symlink escape. The implementation should account for race conditions between checking and opening files.
 
 Never let a browser request directly select an arbitrary host path. The browser should use stable storage IDs and relative paths scoped to those IDs.
+
+The Stage 3 broker implements this as follows:
+
+- **Canonicalisation.** A request path is split into segments. A `..` segment, an
+  absolute path, a backslash, a control character, or a segment longer than 255 bytes
+  is refused. Percent-encoded text is *not* decoded: `%2e%2e` is a literal directory
+  name, not a traversal.
+- **Containment.** The parent directory is resolved with `realpath` and must still be
+  inside the real path of the root.
+- **No symlink following.** A final component that is a symlink is refused outright, so
+  a link cannot redirect a read, a write, or a delete. A symlinked directory in the
+  middle of a path is refused as an escape.
+- **Race resistance.** Files and directories are opened with `O_NOFOLLOW`, and the open
+  descriptor is checked against the root afterwards, so a path swapped between the check
+  and the operation is rejected rather than followed. Listings are taken through the
+  open descriptor. Deletion unlinks by name, so the entry is compared by device and
+  inode with the inspected file immediately before the unlink and the request is
+  refused if it changed.
+- **Bounded work.** Paths are limited to 32 segments, and reads are limited to 1 MiB.
+
+On a platform without `/proc/self/fd`, a directory listing falls back to the validated
+path and then re-checks that the path is still a directory, is not a symlink, and still
+resolves inside the root.
 
 ## 5. Application data separation
 
@@ -168,6 +248,10 @@ The intended storage layout should distinguish at least:
 - Imported/exported backup and diskette archives.
 
 An application should not get access to all user files just because it needs a persistent data directory.
+
+The Stage 3 root kinds (`system`, `user`, `app`) implement the first, second, and
+fourth of these. Shared folders and temporary application data are not implemented yet;
+a shared folder would be a root of its own kind rather than a mode on a user root.
 
 ## 6. Persistence and backup
 

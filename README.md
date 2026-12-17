@@ -6,7 +6,7 @@ rOS is an independent project exploring a personal server platform that gives it
 
 The project is named **rOS**. This repository began as **rOS-WebArcade**; the existing WebArcade desktop is the starting point for the rOS interface, not the definition or limit of the eventual platform.
 
-> **Current state:** experimental browser-based desktop prototype. The repository does not yet contain a Linux host daemon, a real host filesystem broker, a production application runtime, or Docker/Podman integration. The planned platform described below is not implemented yet.
+> **Current state:** experimental browser-based desktop prototype with a first host service. The repository now contains a loopback-only Node.js host service with read-only host information and a storage broker over configured roots, but it does not yet contain a production application runtime, a general host filesystem view, or Docker/Podman integration. The planned platform described below is not fully implemented yet.
 
 ## Project principles
 
@@ -49,8 +49,11 @@ The current implementation is a JavaScript browser application with an OS-inspir
 - An optional host service (`host/`, Node.js, no npm dependencies) that exposes a narrow,
   authenticated, loopback-only API for read-only host information, together with a browser
   client and a System Status window that distinguish live, stale, and unavailable data.
+- A host storage broker over an explicitly configured list of roots, with per-user and
+  per-application grants, a read-only mode, path canonicalisation, symlink refusal, and a
+  Permissions window for reviewing and revoking grants.
 
-These are prototype features. The current `ros.fs` is an in-memory JavaScript object, `ros.proc` is simulated information, and applications registered through `ros.apps` execute JavaScript callbacks in the same page context. They are not host filesystem, operating-system process, or application-isolation facilities.
+These are prototype features. The current `ros.fs` is an in-memory JavaScript object, `ros.proc` is simulated information, and applications registered through `ros.apps` execute JavaScript callbacks in the same page context. They are not host filesystem, operating-system process, or application-isolation facilities. The host storage broker reaches only the roots the administrator lists; it is not a general view of the host filesystem.
 
 See [docs/STATUS.md](docs/STATUS.md) for the implementation inventory and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the transition plan.
 

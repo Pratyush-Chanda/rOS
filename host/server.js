@@ -23,10 +23,13 @@ import {
   ensureCredentialsFile,
   parseCookies,
 } from "./auth.js";
+import { createAppIdentityRegistry, APP_ID_HEADER } from "./appidentity.js";
 import { createAuditStream } from "./audit.js";
 import { loadConfig } from "./config.js";
+import { createGrantStore } from "./grants.js";
 import { createLogger } from "./log.js";
 import { createRateLimiter, evaluatePermission, SAFE_METHODS } from "./policy.js";
+import { createStorage } from "./storage.js";
 
 const VERSION = "0.1.0";
 
@@ -43,6 +46,40 @@ function sendJson(res, status, body, headers = {}) {
 
 function sendError(res, status, code, message, requestId, headers = {}) {
   sendJson(res, status, { error: { code, message, requestId } }, headers);
+}
+
+const ERROR_MESSAGES = {
+  bad_request: "The request could not be understood.",
+  unauthenticated: "A valid session is required.",
+  permission_denied: "The operation is not permitted.",
+  not_found: "Unknown endpoint.",
+  conflict: "The request conflicts with the current state.",
+  invalid_input: "The request contains invalid input.",
+  too_large: "The request or response is too large.",
+  rate_limited: "Too many requests.",
+  unsupported_media_type: "The request media type is not supported.",
+  method_not_allowed: "The method is not allowed for this endpoint.",
+  origin_rejected: "The request origin is not allowed.",
+  csrf_failed: "The CSRF token is missing or invalid.",
+  internal_error: "The request could not be completed.",
+};
+
+/**
+ * Convert a handler error body into the documented error envelope.
+ *
+ * Handlers return a short form such as { error: "invalid_input", reason: "..." }.
+ * The wire format is always { error: { code, message, requestId } }.
+ */
+function errorEnvelope(body, requestId) {
+  const source = body && typeof body === "object" ? body : {};
+  const code = typeof source.error === "string" ? source.error : "internal_error";
+  const envelope = {
+    code,
+    message: typeof source.message === "string" ? source.message : ERROR_MESSAGES[code] ?? "The request could not be completed.",
+    requestId,
+  };
+  if (typeof source.reason === "string") envelope.reason = source.reason;
+  return { error: envelope };
 }
 
 /** Read a request body with a hard size limit. */
@@ -98,6 +135,15 @@ export function createService({ config, logger, audit, sessions } = {}) {
     });
   const rateLimiter = createRateLimiter({ limitPerMinute: resolvedConfig.limits.ratePerMinute });
   const startedAt = new Date().toISOString();
+  const storage = createStorage({ roots: resolvedConfig.storageRoots, logger: resolvedLogger });
+  const appIdentity = createAppIdentityRegistry({ stateDir: resolvedConfig.stateDir, logger: resolvedLogger });
+  const grants = createGrantStore({
+    stateDir: resolvedConfig.stateDir,
+    roots: resolvedConfig.storageRoots,
+    logger: resolvedLogger,
+    audit: resolvedAudit,
+    appIdentity,
+  });
   const routes = createRoutes({
     config: resolvedConfig,
     sessions: resolvedSessions,
@@ -105,6 +151,9 @@ export function createService({ config, logger, audit, sessions } = {}) {
     logger: resolvedLogger,
     startedAt,
     version: VERSION,
+    storage,
+    grants,
+    appIdentity,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -126,7 +175,10 @@ export function createService({ config, logger, audit, sessions } = {}) {
       res.setHeader("Access-Control-Allow-Origin", origin);
       res.setHeader("Access-Control-Allow-Credentials", "true");
       res.setHeader("Vary", "Origin");
-      res.setHeader("Access-Control-Allow-Headers", `Content-Type, ${CSRF_HEADER}`);
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        `Content-Type, ${CSRF_HEADER}, ${APP_ID_HEADER}`,
+      );
       res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
     }
     if (req.method === "OPTIONS") {
@@ -263,6 +315,7 @@ export function createService({ config, logger, audit, sessions } = {}) {
         params,
         query: url.searchParams,
         requestId,
+        headers: req.headers,
       });
       const headers = { ...(result.headers ?? {}) };
       if (result.extra?.session) {
@@ -277,13 +330,15 @@ export function createService({ config, logger, audit, sessions } = {}) {
         sendError(res, 413, "too_large", "The response is too large.", requestId);
         return;
       }
+      const status = result.status ?? 200;
+      const payload = status >= 400 ? errorEnvelope(result.body, requestId) : result.body ?? {};
       resolvedLogger.info("Request handled", {
         requestId,
         actor: session?.user ?? null,
         action: `${req.method} ${pathname}`,
-        outcome: result.status,
+        outcome: status,
       });
-      sendJson(res, result.status ?? 200, result.body ?? {}, headers);
+      sendJson(res, status, payload, headers);
     } catch (error) {
       resolvedLogger.error("Request failed", { requestId, error: error.message, action: `${req.method} ${pathname}` });
       sendError(res, 500, "internal_error", "The request could not be completed.", requestId);
@@ -300,12 +355,32 @@ export async function startService({ configPath = null, config = null } = {}) {
   await new Promise((resolve) => server.listen(activeConfig.port, activeConfig.host, resolve));
   const bootstrap = ensureCredentialsFile(activeConfig.stateDir, { logger });
   if (bootstrap.created && bootstrap.password) {
-    logger.warn("Bootstrap credentials created - sign in with this password once", {
+    // The bootstrap password is deliberately kept out of the structured logger: the
+    // logger writes to a file that is meant to be retained. It is delivered once
+    // through stderr, which the operator sees directly.
+    logger.warn("Bootstrap credentials created - sign in with the password printed below", {
       user: "admin",
-      password: bootstrap.password,
+      credentialFile: activeConfig.stateDir ? `${activeConfig.stateDir}/credentials.json` : null,
     });
   }
   return { server, config: activeConfig, logger, audit, sessions, bootstrap };
+}
+
+/**
+ * The session cookie is SameSite=Strict, so the browser only sends it when the
+ * desktop and the service share a site. "localhost" and "127.0.0.1" are different
+ * sites, so a desktop served from one of them cannot use a service on the other.
+ * This is reported at startup rather than left to be discovered as a 401.
+ */
+export function crossSiteOrigins(config) {
+  const serviceHost = String(config.host ?? "").toLowerCase();
+  return (config.allowedOrigins ?? []).filter((origin) => {
+    try {
+      return new URL(origin).hostname.toLowerCase() !== serviceHost;
+    } catch {
+      return false;
+    }
+  });
 }
 
 const isMain = process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
@@ -313,8 +388,28 @@ if (isMain) {
   const configIndex = process.argv.indexOf("--config");
   const configPath = configIndex !== -1 ? process.argv[configIndex + 1] : null;
   startService({ configPath })
-    .then(({ config }) => {
+    .then(({ config, bootstrap }) => {
       process.stdout.write(`rosd listening on http://${config.host}:${config.port}\n`);
+      const crossSite = crossSiteOrigins(config);
+      if (crossSite.length > 0) {
+        // The session cookie is SameSite=Strict, so these origins cannot use the
+        // session cookie while the service is on the host named above.
+        process.stderr.write(
+          `Warning: the session cookie is SameSite=Strict. A desktop served from\n` +
+            `  ${crossSite.join("\n  ")}\n` +
+            `will not be able to use this service on ${config.host}. Serve the desktop\n` +
+            `from the same host name as the service, or point the service at that host.\n\n`,
+        );
+      }
+      if (bootstrap?.created && bootstrap.password) {
+        // Printed once, on the operator's terminal, and never written to the log file.
+        process.stderr.write(
+          `\nBootstrap administrator account created.\n` +
+            `  user: admin\n` +
+            `  password: ${bootstrap.password}\n` +
+            `  Sign in once, then change the password and remove this message.\n\n`,
+        );
+      }
     })
     .catch((error) => {
       process.stderr.write(`rosd failed to start: ${error.message}\n`);

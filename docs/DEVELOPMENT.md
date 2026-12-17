@@ -111,6 +111,8 @@ and `ros:ui:start` has been dispatched.
 | `initrd/init/modules/tauri.js` | Optional Tauri detection/window controls |
 | `lib/desktop/desktop.js` | Desktop icons, file browser, previews, app dock |
 | `lib/desktop/panel.js` | Panel, clock, taskbar, power menu |
+| `lib/desktop/hoststatus.js` | System Status window |
+| `lib/desktop/permissions.js` | Permissions window: sign-in, grant review, revocation |
 | `tests/run.html`, `tests/run.js` | Browser-side logic test runner |
 
 ## 4.1 Host service
@@ -130,8 +132,42 @@ using the service.
 
 The desktop reaches the service through `ros.hostclient`
 (`initrd/init/modules/hostclient.js`); the System Status window is
-`lib/desktop/hoststatus.js`. The browser origin must appear in the service's
+`lib/desktop/hoststatus.js` and the Permissions window is
+`lib/desktop/permissions.js`. The browser origin must appear in the service's
 `allowedOrigins` configuration, otherwise every request is refused with `origin_rejected`.
+
+### 4.2 Storage roots
+
+The storage broker only sees the roots that the configuration file lists:
+
+```json
+{
+  "storageRoots": [
+    { "id": "user",  "path": "/srv/ros/users/admin", "kind": "user",  "owner": "admin", "readOnly": false },
+    { "id": "system","path": "/srv/ros/system",       "kind": "system", "readOnly": true }
+  ]
+}
+```
+
+Each root needs an `id`, a host `path`, and a `kind` of `system`, `user`, or `app`. A
+`user` or `app` root also needs an `owner`. A `system` root is always read-only, and a
+read-write grant for one is refused. Paths outside these roots are not reachable through
+the API at all.
+
+Access to a root needs both the route permission and an active grant that covers the
+path. Grants are created with `POST /api/v1/grants` and revoked with
+`DELETE /api/v1/grants?id=<grant id>`; the Permissions window does both. The grant and
+application-identity files live in the state directory with mode `0600`.
+
+Who may issue a grant is part of the model. An administrator may grant over any root.
+Anyone else may grant only over a root they own, and only to themselves or to an
+application they own; a `system` root is reserved for administrators. An application
+acts for the user that owns it, so an application owned by `admin` may use a `user` root
+owned by `admin`.
+
+The desktop and the service must be served from the same host name, because the
+session cookie is `SameSite=Strict` and `localhost` and `127.0.0.1` are different
+sites. The service warns at startup when an allowed origin uses a different host name.
 
 ## 5. Browser logic checks
 

@@ -187,13 +187,64 @@ management, container runtimes, and any remote access.
 
 ## Stage 3 — Storage broker and permission model
 
-- [ ] Define configured storage roots and ownership.
-- [ ] Implement path canonicalisation and safe file operations.
-- [ ] Add per-user and per-application read, write, and list permissions.
-- [ ] Support read-only grants and narrowly scoped writable directories.
-- [ ] Prevent traversal and symlink escapes; test races and unusual path encodings.
-- [ ] Add permission review, revocation, and audit history.
-- [ ] Keep application data separate from system configuration and user-private files.
+- [x] Define configured storage roots and ownership. (`host/config.js`, `host/storage.js`; roots carry a `kind` of `system`, `user`, or `app` and an owner, verified by the test suite)
+- [x] Implement path canonicalisation and safe file operations. (`host/storage.js`; canonicalisation plus read, write, list, and remove, verified by the test suite)
+- [x] Add per-user and per-application read, write, and list permissions. (`host/grants.js`, `host/appidentity.js`; subjects are a `user` or a registered `app`, default deny, verified by the test suite)
+- [x] Support read-only grants and narrowly scoped writable directories. (`host/grants.js`; a grant carries a mode and a path scope, and a `read-write` grant is refused for a `system` root, verified by the test suite)
+- [x] Prevent traversal and symlink escapes; test races and unusual path encodings. (`host/storage.js`; `O_NOFOLLOW` plus a descriptor check, with traversal, symlink, and encoding cases in the test suite)
+- [x] Add permission review, revocation, and audit history. (`host/api.js`, `host/grants.js`, `lib/desktop/permissions.js`; the Permissions window lists and revokes grants, verified by the browser end-to-end check)
+- [x] Keep application data separate from system configuration and user-private files. (`host/config.js`; `system`, `user`, and `app` roots are separate and a grant only reaches the root it names, verified by the test suite)
+
+### 3.1 Stage 3 implementation record
+
+The storage broker is `host/storage.js`. It is configured with a list of roots, each of which
+has an `id`, a host `path`, a `kind` of `system`, `user`, or `app`, an optional `owner`, and a
+`readOnly` flag. A `system` root is always read-only.
+
+Path handling is deliberately narrow. `canonicalisePath()` rejects absolute paths, `..`
+segments, control characters, backslashes, and paths deeper than the configured limit.
+Percent-encoded text is not decoded: `%2e%2e` is a literal directory name, not a traversal.
+Every operation opens the target with `O_NOFOLLOW` and then checks the opened descriptor
+against the root's real path through `/proc/self/fd`, so a symlink cannot be substituted
+between the check and the use. A symlinked final component is refused outright; a symlink
+in a parent directory is refused unless it still resolves inside the root.
+
+The permission model is `host/grants.js`. A grant names a subject (`user` or `app`), a root,
+a path scope, a set of actions (`read`, `write`, `list`), and a mode (`read-only` or
+`read-write`). Storage access requires both the route permission and an active grant that
+covers the path, so the API surface and the grant list are separate controls. The request
+path is canonicalised once, and the same canonical form is matched against the grant scope
+and opened by the broker.
+
+Ownership keeps the three kinds of data apart. A user may use a `user` root it owns, an
+application acts for the user that owns it and may use that user's root, and only the
+application itself may use an `app` root. Grant issuance is limited as well: an
+administrator may grant over any root, while anyone else may grant only over a root they
+own, and only to themselves or to an application they own. A `system` root is reserved
+for administrators, so `grants.write` cannot be used to reach host-managed configuration
+by self-granting. A grant that could never be honoured is refused when it is created.
+Revocation keeps the grant in the history with a timestamp and the actor. The grant file
+is written with mode 0600 in a state directory with mode 0700.
+
+Application identities are `host/appidentity.js`. An application is registered with an id,
+an owner, and a label before any grant can name it, and requests may only act as an
+application whose identity is registered and owned by the signed-in user. A request that
+declares an unknown or unowned identity is refused rather than falling back to the user's
+own permissions.
+
+The browser side adds a Permissions window (`lib/desktop/permissions.js`) that signs in,
+lists the visible storage roots and the grants for the signed-in subject, and revokes a
+grant. It is registered as a built-in application and renders every value from the service
+as text.
+
+Verification evidence is recorded in `docs/STATUS.md`: 50 host-service checks pass and the
+29 Stage 2 checks still pass, a browser end-to-end check signs in, lists a grant, refuses
+an unknown application identity, revokes the grant, and confirms that the service then
+refuses the covered storage operation — 42 of 42 checks in headless Chromium, Firefox,
+and WebKit — and the full browser harness still passes 23 of 23 logic checks in all three.
+
+Not in this stage: storage roots beyond the configured list, quotas, an application
+catalogue, container runtimes, and any remote access.
 
 ## Stage 4 — Initial application management
 

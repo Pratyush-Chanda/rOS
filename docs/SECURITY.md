@@ -123,6 +123,56 @@ These controls are exercised by the test suite in `host/test/` and by a browser
 end-to-end check, but they are not a certification: the service has not been reviewed by an
 independent party and only loopback use is supported.
 
+### Implemented in the Stage 3 storage broker
+
+- Storage access is refused unless a grant covers the root, the path, and the action.
+  A route permission alone never grants file access, and a grant alone never bypasses
+  the route permission.
+- Nothing is granted by default. Grants are created explicitly, are stored in a `0600`
+  file, and can be revoked; a revoked grant stops being honoured immediately and stays
+  in the history.
+- Roots are separated by kind: `system` roots are read-only for everyone, `user` roots
+  belong to one user, and `app` roots belong to one application. A grant never crosses
+  that boundary. An application acts for the user that owns it, so an application
+  owned by `admin` may use a `user` root owned by `admin` and nothing else.
+- Grant issuance is limited as well as grant scope. Only an administrator may hand
+  out a grant over a `system` root, and only an administrator or the root's owner may
+  grant over the other roots. A `grants.write` permission therefore cannot be used to
+  reach host-managed configuration by granting it to oneself.
+- A path is canonicalised before use, and the same canonical form is matched against
+  the grant scope and opened by the broker. Traversal segments, absolute paths,
+  backslashes, control characters, and over-long segments are refused. Percent-encoded
+  text is not decoded, so `%2e%2e` is a literal name rather than a traversal.
+- Symlinks are never followed. A symlink at the end of a path is refused, and a
+  symlinked directory in the middle of a path is refused as an escape.
+- The check and the operation are tied together: files and directories are opened with
+  `O_NOFOLLOW` and the open descriptor is checked against the root, so a path swapped
+  between the check and the operation is rejected rather than followed. A delete
+  compares the inspected file with the entry that is about to be unlinked.
+- An application acts on the host only through a registered identity owned by the
+  signed-in user. The `x-ros-app-id` header is untrusted input: an unknown or
+  unowned identity fails the request instead of falling back to the user's own
+  permissions, so a forged or misdeclared header cannot widen access.
+- Grant creation and revocation, and every denied storage operation, are recorded in
+  the audit stream with the reason. File contents are never logged.
+
+Known gaps at the end of Stage 3:
+
+- The permission review window is a client of the same API. It can request a
+  revocation, but the service is what enforces it; the window is not a security
+  boundary.
+- The Stage 3 identity registry is not yet connected to an application manager. There
+  is no application lifecycle yet, so there is no code path that can start an
+  application and give it an identity by itself. Until Stage 4 and Stage 5 provide a
+  real isolation boundary, an application and its owner share one browser session, and
+  the identity header is a way of narrowing access, not of separating one.
+- Storage roots are configured by the operator, not created by the service. Root
+  creation, quotas, and per-root usage accounting are not implemented.
+- The session cookie is `SameSite=Strict`, so the desktop must be served from the same
+  host name as the service. `localhost` and `127.0.0.1` are different sites; a
+  desktop served from one of them cannot use a service on the other. The service
+  reports this at startup.
+
 ## 4. Network exposure
 
 Start with a local-only deployment. Before supporting LAN or Internet access, define:

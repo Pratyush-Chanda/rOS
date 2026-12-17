@@ -71,7 +71,8 @@ Every non-2xx response uses the same shape:
   the loopback service.
 - Credentials are never accepted in query strings. `GET` endpoints are side-effect free.
 - CORS responses allow only the configured origins, with `Access-Control-Allow-Credentials`
-  enabled and no wildcard origin.
+  enabled and no wildcard origin. The allowed request headers are `Content-Type`,
+  `x-csrf-token`, and `x-ros-app-id`.
 
 Session details, credential storage, and rotation are specified in
 [IDENTITY.md](IDENTITY.md).
@@ -132,7 +133,7 @@ implemented yet; they must not be called before their stage ships.
 | --- | --- | --- | --- | --- |
 | GET | `/api/v1/audit/events` | `host.logs.read` | 2 | Bounded, filtered read of the auditable event stream |
 
-### 6.4 Storage and grants (Stage 3, planned)
+### 6.4 Storage and grants (Stage 3)
 
 | Method | Path | Permission | Stage | Description |
 | --- | --- | --- | --- | --- |
@@ -142,8 +143,105 @@ implemented yet; they must not be called before their stage ships.
 | PUT | `/api/v1/storage/file` | `storage.write` | 3 | Write a file inside a granted writable path |
 | DELETE | `/api/v1/storage/file` | `storage.write` | 3 | Delete a file inside a granted writable path |
 | GET | `/api/v1/grants` | `grants.read` | 3 | List grants and their decision history |
-| POST | `/api/v1/grants` | `grants.write` | 3 | Create or change a grant |
+| POST | `/api/v1/grants` | `grants.write` | 3 | Create a grant |
 | DELETE | `/api/v1/grants` | `grants.write` | 3 | Revoke a grant |
+| GET | `/api/v1/app-identities` | `apps.read` | 3 | Registered application identities owned by the caller |
+| POST | `/api/v1/app-identities` | `apps.manage` | 3 | Register an application identity |
+
+Storage requests carry two query parameters:
+
+- `root` — the configured root id.
+- `path` — a path relative to that root. It never starts with `/`.
+
+`PUT /api/v1/storage/file` takes `{"content": "<text>"}` and an optional
+`{"createOnly": true}` flag that refuses to overwrite an existing file.
+
+A storage request needs **both** the route permission and an active grant that covers
+the root, the path, and the action. Without a grant the answer is `403`
+`permission_denied`; the reason is reported in the `reason` field of the error
+envelope (`no_grant`, `wrong_owner`, `root_read_only`, `symlink_escape`,
+`symlink_not_allowed`, `path_traversal`, `unknown_app`, `app_not_owned`).
+
+The `path` parameter is canonicalised once, before the grant is consulted and before
+the file is opened. `.`, empty segments and repeated separators are removed, so
+`./notes.txt`, `notes.txt` and `notes//../notes.txt` — the last of which is refused —
+describe the same entry. The path that is matched against the grant scope is exactly
+the path that the broker opens.
+
+A grant has this shape:
+
+```json
+{
+  "id": "8c1f…",
+  "subject": { "type": "user", "id": "admin" },
+  "object": { "rootId": "documents", "path": "reports" },
+  "actions": ["read", "list"],
+  "mode": "read-only",
+  "createdAt": "2026-12-16T18:00:00.000Z",
+  "revokedAt": null
+}
+```
+
+- `subject.type` is `user` or `app`; `subject.id` is the user name or the registered
+  application id.
+- `object.path` is empty for the whole root, or a relative path prefix. A grant covers
+  that path and everything below it, and nothing else.
+- `actions` is a subset of `read`, `write`, `list`.
+- `mode` is `read-only` or `read-write`. A `write` action requires `read-write`.
+- Revoked grants stay in the list with a `revokedAt` timestamp so that the history is
+  reviewable. `GET /api/v1/grants?includeRevoked=false` hides them.
+
+An application acts on behalf of the user that owns it:
+
+- A `user` subject may use a `user` root only when it is that root's owner.
+- An `app` subject may use a `user` root only when the application is registered and
+  its owner is that root's owner.
+- An `app` subject may use an `app` root only when it is that root's owner. A user
+  never reaches an application's private root directly.
+- A `system` root is read-only for everyone, and only an administrator may hand out a
+  grant over it.
+
+A request may declare an application identity with the `x-ros-app-id` header. The
+header is honoured only for an application that is registered and owned by the
+signed-in user. A declared identity that is unknown (`unknown_app`) or owned by
+somebody else (`app_not_owned`) makes the request fail with `403`; it does not fall
+back to the user's own permissions, because a silent fallback would let an
+application inherit the user's grants by misdeclaring itself.
+
+`POST /api/v1/app-identities` takes `{"id": "notes", "label": "Notes"}` and answers
+`201` with `{"app": {"id": "notes", "owner": "admin", "label": "Notes"}}`. The owner is
+always the signed-in user, so a caller cannot register an identity for someone else.
+The id matches `^[a-z0-9][a-z0-9._-]{0,63}$`. `GET /api/v1/app-identities` answers
+`{"apps": [...]}` with the identities the caller owns, or all of them for an
+administrator.
+
+`POST /api/v1/grants` takes:
+
+```json
+{
+  "subject": { "type": "user", "id": "admin" },
+  "rootId": "user",
+  "path": "",
+  "actions": ["read", "write", "list"],
+  "mode": "read-write",
+  "reason": "why this grant exists"
+}
+```
+
+`path` is optional and defaults to the whole root. The answer is `201` with the grant
+object.
+
+Who may issue a grant:
+
+- An administrator may grant over any root.
+- Anyone else may grant only over a root they own, and only to themselves or to an
+  application they own. A grant over somebody else's root is refused with `403` and
+  the reason `not_root_owner`; a grant over a `system` root is refused with the reason
+  `system_root_requires_admin`.
+
+`DELETE /api/v1/grants?id=<grant id>` revokes one grant. The optional `reason` query
+parameter is stored with the revocation. A non-administrator may revoke a grant made
+to itself or to an application it owns.
 
 ### 6.5 Applications (Stage 4, planned)
 
@@ -187,7 +285,17 @@ implemented yet; they must not be called before their stage ships.
 
 ## 10. Not implemented yet
 
-Stage 1 is a contract only. No endpoint in this catalogue is served by the repository at
-present; the Stage 2 implementation will provide the service skeleton, session handling,
-the read-only host information endpoints, and the audit event stream. The storage,
-grant, and application endpoints remain planned until their stages ship.
+The Stage 2 service skeleton, session handling, the read-only host information
+endpoints, the audit event stream, and the Stage 3 storage and grant endpoints are
+implemented in `host/` and described above. The Stage 4 application endpoints
+(catalogue, install, update, uninstall, lifecycle) are still planned; only the Stage 3
+application *identity* registry exists, which is what grants are attached to. The
+identity registry lives at `/api/v1/app-identities`, so `/api/v1/apps` stays free for
+the Stage 4 catalogue.
+
+The following are also still planned and are not implemented anywhere in the repository:
+
+- remote access to the service (the binding is loopback only),
+- any endpoint that runs a host command, a script, or an application,
+- network grants,
+- quota and usage reporting per root.
