@@ -65,6 +65,7 @@ export function ensureCredentialsFile(stateDir, { users = null, logger = null } 
           "grants.write",
           "apps.read",
           "apps.manage",
+          "apps.launch",
           "system.admin",
         ],
       },

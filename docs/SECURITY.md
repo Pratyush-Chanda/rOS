@@ -173,6 +173,68 @@ Known gaps at the end of Stage 3:
   desktop served from one of them cannot use a service on the other. The service
   reports this at startup.
 
+### Implemented in the Stage 4 application manager
+
+- A manifest is untrusted input. It is parsed as JSON, validated against a versioned
+  schema, and never executed. A manifest that declares an unknown schema version is
+  refused rather than guessed at, and a manifest file that does not validate is
+  skipped without taking the catalogue down.
+- The manifest is a *request*, not a grant. Installing an application creates
+  permission requests that are **pending**, and nothing is granted until the owner
+  decides. A pending request blocks a start. There is no path from a manifest to an
+  active grant without an explicit owner decision.
+- A request that no runtime could enforce is refused at parse time rather than
+  accepted and ignored. A `none` runtime cannot enforce network or device access or
+  resource limits, so a manifest that asks for them is refused with
+  `permission_not_enforceable` or `resource_limits_not_enforceable`.
+- A request that could never be honoured is refused at install time. A manifest that
+  names a `system` root, a root the owner does not own, an unknown root, or asks for
+  write access to a read-only root is refused with a specific reason.
+- The permission request key includes the access level, not only the root and the
+  path. A manifest that asks for more access than before therefore produces a **new
+  pending request** rather than inheriting the old decision, and the grant behind the
+  replaced request is revoked.
+- Approving a request creates a real grant in the Stage 3 grant store, subject to the
+  same ownership rules. The window that offers the **Approve** button is a client of
+  the same API; the service is what enforces it.
+- Removing an application revokes every grant it held before it releases its
+  identity, so an application that is removed loses its access immediately.
+- Ownership is enforced by the application manager itself, not only by the route
+  layer. Deciding a permission request, starting, stopping, updating, and removing an
+  application all refuse a caller who does not own it. An administrator is recognised
+  explicitly and may act on any application. A caller that supplies no actor is an
+  internal call and is not treated as an owner check.
+- Only a runtime with a **declared and enforced** isolation boundary may be
+  registered. An adapter that does not state a boundary, or that states one that is
+  not enforced, is refused at registration and never becomes reachable through a
+  manifest. The only registered adapter in this release is the `none` adapter, which
+  carries no executable code; a manifest that asks for the `web` or `oci` runtime is
+  refused with `runtime_not_supported`.
+- Install, update, and removal are journalled and every step is idempotent, so an
+  interrupted operation is replayed at startup and ends in the same place as one
+  that was never interrupted. A removal that was interrupted revokes the grants
+  before it drops the record.
+- The application file is written atomically with mode `0600` in a `0700` state
+  directory, and the audit stream records the install, update, removal, and permission
+  decisions.
+
+Known gaps at the end of Stage 4:
+
+- There is still no runtime that executes an application. The `none` adapter is a
+  real adapter — an installed application is a catalogue entry, a registered
+  identity, and a set of permission requests — but it runs no code, so the isolation
+  boundary it declares is "no code runs". The container runtime is Stage 5 work and
+  is refused until an adapter with a tested boundary exists.
+- The application identity and its owner still share one browser session. The
+  identity header narrows an application's access; it does not separate the
+  application from the owner. That separation needs the Stage 5 runtime.
+- Manifests are not signed and the catalogue is a local directory the operator
+  controls. A publisher name in a manifest proves nothing about where the manifest
+  came from. Signing and a network catalogue are later work.
+- The permission review window and the applications window are clients of the same
+  API. They can request an approval or a revocation, but the service is what
+  enforces it; a window is not a security boundary.
+
 ## 4. Network exposure
 
 Start with a local-only deployment. Before supporting LAN or Internet access, define:

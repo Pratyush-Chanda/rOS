@@ -141,6 +141,7 @@ a configuration error rather than ignored.
       "readOnly": false
     }
   ],
+  "catalogueDir": "/srv/rosd/catalogue",
   "session": {
     "lifetimeSeconds": 3600,
     "idleTimeoutSeconds": 900,
@@ -165,6 +166,7 @@ a configuration error rather than ignored.
 | `logFile` | Path of the ordinary structured log file, or `null` to log to standard error only. |
 | `stateDir` | Directory holding service state that must survive a restart: the credentials file and the audit stream. |
 | `storageRoots` | The list of storage roots the service may serve. Each entry has an `id`, an absolute `path`, an optional `label`, and a `readOnly` flag. Paths outside this list are not accessible. |
+| `catalogueDir` | The directory that holds the application manifests, or `null` for an empty catalogue. Each file in it is a JSON manifest; see [MANIFEST.md](MANIFEST.md). The catalogue is read on every call, so the directory must be readable but need not be writable by the service. |
 | `session.lifetimeSeconds` | The maximum lifetime of an authenticated session, in seconds. Expired sessions are rejected server-side. |
 | `session.idleTimeoutSeconds` | The maximum idle period before a session is discarded, in seconds. |
 | `session.maxPerUser` | The maximum number of concurrent sessions for one user. Further logins are refused with `conflict`. |

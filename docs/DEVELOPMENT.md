@@ -132,8 +132,9 @@ using the service.
 
 The desktop reaches the service through `ros.hostclient`
 (`initrd/init/modules/hostclient.js`); the System Status window is
-`lib/desktop/hoststatus.js` and the Permissions window is
-`lib/desktop/permissions.js`. The browser origin must appear in the service's
+`lib/desktop/hoststatus.js`, the Permissions window is
+`lib/desktop/permissions.js`, and the Applications window is
+`lib/desktop/appmanager.js`. The browser origin must appear in the service's
 `allowedOrigins` configuration, otherwise every request is refused with `origin_rejected`.
 
 ### 4.2 Storage roots
@@ -168,6 +169,31 @@ owned by `admin`.
 The desktop and the service must be served from the same host name, because the
 session cookie is `SameSite=Strict` and `localhost` and `127.0.0.1` are different
 sites. The service warns at startup when an allowed origin uses a different host name.
+
+### 4.3 Application catalogue
+
+The application catalogue is a directory of JSON manifests, set with `catalogueDir`:
+
+```json
+{
+  "catalogueDir": "/srv/ros/catalogue"
+}
+```
+
+The catalogue is read on every call, so a manifest the operator adds or fixes is
+picked up without restarting the service. A manifest that does not validate is
+skipped and reported by `GET /api/v1/catalogue` rather than taking the catalogue
+down.
+
+Installing an application creates permission requests that stay **pending** until the
+owner approves them. Approving a request creates a real grant in the same grant store
+the storage API uses; removing an application revokes every grant it held. The
+Applications window offers the install, start, stop, update, and remove controls and
+the approve and deny controls.
+
+The only runtime the service can install is `none`, which carries no executable code.
+A manifest that asks for the `web` or `oci` runtime is refused with
+`runtime_not_supported`. See [MANIFEST.md](MANIFEST.md) for the schema.
 
 ## 5. Browser logic checks
 

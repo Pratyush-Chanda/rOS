@@ -24,11 +24,14 @@ import {
   parseCookies,
 } from "./auth.js";
 import { createAppIdentityRegistry, APP_ID_HEADER } from "./appidentity.js";
+import { createAppManager } from "./apps.js";
 import { createAuditStream } from "./audit.js";
+import { createCatalogue } from "./catalogue.js";
 import { loadConfig } from "./config.js";
 import { createGrantStore } from "./grants.js";
 import { createLogger } from "./log.js";
 import { createRateLimiter, evaluatePermission, SAFE_METHODS } from "./policy.js";
+import { createNoneAdapter, createRuntimeRegistry } from "./runtime.js";
 import { createStorage } from "./storage.js";
 
 const VERSION = "0.1.0";
@@ -144,6 +147,27 @@ export function createService({ config, logger, audit, sessions } = {}) {
     audit: resolvedAudit,
     appIdentity,
   });
+  // Stage 4: the catalogue, the runtime registry, and the application manager.
+  // The only registered runtime is the "none" adapter, which runs no application
+  // code. The container adapter is Stage 5 work and is refused until it exists.
+  const catalogue = createCatalogue({
+    directory: resolvedConfig.catalogueDir,
+    logger: resolvedLogger,
+  });
+  const runtimes = createRuntimeRegistry({
+    adapters: [createNoneAdapter()],
+    logger: resolvedLogger,
+  });
+  const apps = createAppManager({
+    stateDir: resolvedConfig.stateDir,
+    catalogue,
+    runtimes,
+    grants,
+    appIdentity,
+    storageRoots: resolvedConfig.storageRoots,
+    logger: resolvedLogger,
+    audit: resolvedAudit,
+  });
   const routes = createRoutes({
     config: resolvedConfig,
     sessions: resolvedSessions,
@@ -154,6 +178,9 @@ export function createService({ config, logger, audit, sessions } = {}) {
     storage,
     grants,
     appIdentity,
+    apps,
+    catalogue,
+    runtimes,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -345,13 +372,16 @@ export function createService({ config, logger, audit, sessions } = {}) {
     }
   });
 
-  return { server, config: resolvedConfig, sessions: resolvedSessions, audit: resolvedAudit, logger: resolvedLogger };
+  return { server, config: resolvedConfig, sessions: resolvedSessions, audit: resolvedAudit, logger: resolvedLogger, apps };
 }
 
 /** Start the service. */
 export async function startService({ configPath = null, config = null } = {}) {
   const resolvedConfig = config ?? loadConfig(configPath);
-  const { server, config: activeConfig, logger, audit, sessions } = createService({ config: resolvedConfig });
+  const { server, config: activeConfig, logger, audit, sessions, apps } = createService({ config: resolvedConfig });
+  // Replay any application operation that was interrupted by a crash or a restart
+  // before the service accepts traffic.
+  await apps.recover();
   await new Promise((resolve) => server.listen(activeConfig.port, activeConfig.host, resolve));
   const bootstrap = ensureCredentialsFile(activeConfig.stateDir, { logger });
   if (bootstrap.created && bootstrap.password) {

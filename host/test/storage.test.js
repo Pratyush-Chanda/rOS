@@ -568,11 +568,21 @@ describe("storage and grant API", () => {
     assert.ok(listedBody.apps.some((app) => app.id === "demo-app"));
   });
 
-  it("keeps /api/v1/apps free for the Stage 4 catalogue", async () => {
+  it("keeps the identity registry separate from the Stage 4 application list", async () => {
+    // /api/v1/apps is the Stage 4 application list now. The identity registry stays
+    // on /api/v1/app-identities, and the two never answer for each other.
     const response = await fetch(`${baseUrl}${API_PREFIX}/apps`, {
       headers: { Cookie: cookie, Origin: ORIGIN },
     });
-    assert.equal(response.status, 404);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.deepEqual(body.apps, []);
+
+    const identities = await fetch(`${baseUrl}${API_PREFIX}/app-identities`, {
+      headers: { Cookie: cookie, Origin: ORIGIN },
+    });
+    const identitiesBody = await identities.json();
+    assert.ok(identitiesBody.apps.some((app) => app.id === "demo-app"));
   });
 
   it("refuses a grant for an unknown application", async () => {

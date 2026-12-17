@@ -203,9 +203,30 @@ of falling back to the user's own grants — a silent fallback would let an appl
 inherit the user's grants by misdeclaring itself.
 
 The full application manager — manifests, catalogue, install state, lifecycle — is
-Stage 4 work, and it owns `/api/v1/apps`. The identity registry exists now because grants
-need something to point at, so it lives at `/api/v1/app-identities` and leaves the
-catalogue path free.
+implemented in Stage 4 and owns `/api/v1/apps`. The identity registry exists because
+grants need something to point at, so it lives at `/api/v1/app-identities` and leaves
+the catalogue path free.
+
+### 3.4 Application grants (Stage 4)
+
+The application manager creates the grants behind an approved permission request
+through the same grant store, so an application has no privileged path into storage.
+A request in a manifest names a root, a path prefix, and an access level. The access
+level decides the actions:
+
+| Access | Actions | Mode |
+| --- | --- | --- |
+| `read-only` | `read`, `list` | `read-only` |
+| `read-write` | `read`, `list`, `write` | `read-write` |
+
+The request key is `storage:<root>:<path>:<access>`. The access level is part of the
+key on purpose: a manifest that asks for more access than before produces a *new*
+pending request rather than inheriting the old decision, and the grant behind the
+replaced request is revoked.
+
+A request that names a `system` root, a root the owner does not own, an unknown root,
+or asks for write access to a read-only root is refused at install time. See
+`docs/MANIFEST.md` for the full list of reasons.
 
 ## 4. Path safety
 

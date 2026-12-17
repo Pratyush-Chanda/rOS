@@ -7,6 +7,8 @@
  * declared permission is either public (health, session establishment) or unreachable.
  */
 
+import path from "node:path";
+
 import { findUser, readCredentials, verifyPassword } from "./auth.js";
 import { APP_ID_HEADER } from "./appidentity.js";
 import { canonicalisePath } from "./storage.js";
@@ -55,6 +57,83 @@ function storageError(reason) {
   return json({ error: code, reason }, status);
 }
 
+/**
+ * Map an application-manager failure reason onto an HTTP status and error code.
+ */
+const APP_ERRORS = {
+  not_found: [404, "not_found"],
+  not_in_catalogue: [404, "not_found"],
+  already_installed: [409, "conflict"],
+  already_current: [409, "conflict"],
+  not_newer: [409, "conflict"],
+  already_decided: [409, "conflict"],
+  unknown_request: [404, "not_found"],
+  unknown_root: [400, "invalid_input"],
+  system_root_not_grantable: [403, "permission_denied"],
+  permission_root_not_owned: [403, "permission_denied"],
+  root_read_only: [403, "permission_denied"],
+  runtime_not_supported: [400, "invalid_input"],
+  runtime_not_startable: [400, "invalid_input"],
+  permissions_pending: [409, "conflict"],
+  not_owner: [403, "permission_denied"],
+  no_decisions: [400, "invalid_input"],
+  invalid_decision: [400, "invalid_input"],
+  grant_failed: [400, "invalid_input"],
+};
+
+function appError(reason, detail) {
+  const [status, code] = APP_ERRORS[reason] ?? [400, "invalid_input"];
+  const body = { error: code, reason };
+  if (detail !== undefined && detail !== null) body.detail = detail;
+  return json(body, status);
+}
+
+/**
+ * The public view of an installed application.
+ *
+ * The manifest is not returned whole: the caller gets the fields it needs to show
+ * the application, and the runtime kind, which tells it whether the application
+ * carries code at all.
+ */
+function appView(app) {
+  return {
+    id: app.id,
+    name: app.name,
+    version: app.version,
+    publisher: app.publisher ?? null,
+    summary: app.summary ?? null,
+    state: app.state,
+    owner: app.owner,
+    runtime: app.runtime?.kind ?? "none",
+    installedAt: app.installedAt ?? null,
+    updatedAt: app.updatedAt ?? null,
+    failureReason: app.failureReason ?? null,
+    permissions: (app.permissions ?? []).map((request) => ({
+      key: request.key,
+      kind: request.kind,
+      root: request.root,
+      path: request.path ?? "",
+      access: request.access,
+      decision: request.decision,
+      decidedAt: request.decidedAt ?? null,
+    })),
+  };
+}
+
+/**
+ * May the caller manage this application? An administrator may; otherwise the
+ * application must belong to the caller.
+ */
+function mayManageApp(session, app) {
+  if (isAdmin(session)) return true;
+  return app.owner === session.user;
+}
+
+/** Does the session carry the administrator permission? */
+function isAdmin(session) {
+  return session.permissions.includes("system.admin");
+}
+
 
 /** Split a path into segments, ignoring empty ones. */
 function segments(pathname) {
@@ -94,7 +173,7 @@ export function matchRoute(routes, method, pathname) {
  */
 export function createRoutes(ctx) {
   const { config, sessions, audit, logger, startedAt, version } = ctx;
-  const { storage, grants, appIdentity } = ctx;
+  const { storage, grants, appIdentity, apps, catalogue, runtimes } = ctx;
 
   /**
    * Determine the subject a storage request acts as.
@@ -588,6 +667,174 @@ export function createRoutes(ctx) {
           return json({ error: "invalid_input", reason: result.reason }, status);
         }
         return json({ grant: result.grant });
+      },
+    },
+
+    // --- Stage 4: catalogue and application management ----------------------------
+
+    {
+      method: "GET",
+      path: `${API_PREFIX}/catalogue`,
+      permission: "apps.read",
+      handler: () => {
+        const result = catalogue.read();
+        return json({
+          entries: result.entries.map((entry) => ({
+            manifest: entry.manifest,
+            installed: Boolean(apps.get(entry.manifest.id)),
+          })),
+          errors: result.errors.map((error) => ({
+            file: path.basename(error.file),
+            reason: error.reason,
+            detail: error.detail ?? null,
+          })),
+        });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/runtimes`,
+      permission: "apps.read",
+      handler: () => json({ runtimes: runtimes.describe() }),
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/apps`,
+      permission: "apps.read",
+      handler: ({ session }) => {
+        const visible = apps.list().filter((app) => isAdmin(session) || app.owner === session.user);
+        return json({ apps: visible.map(appView) });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/apps/{id}`,
+      permission: "apps.read",
+      handler: ({ session, params }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        return json({ app: appView(app) });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/install`,
+      permission: "apps.manage",
+      handler: async ({ session, params }) => {
+        const result = await apps.install({
+          id: params.id,
+          owner: session.user,
+          actor: session.user,
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) }, 201);
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/update`,
+      permission: "apps.manage",
+      handler: async ({ session, params }) => {
+        const result = await apps.update({
+          id: params.id,
+          owner: session.user,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
+      },
+    },
+    {
+      method: "DELETE",
+      path: `${API_PREFIX}/apps/{id}`,
+      permission: "apps.manage",
+      handler: async ({ session, params }) => {
+        const result = await apps.remove({
+          id: params.id,
+          owner: session.user,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ removed: true, id: params.id });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/start`,
+      permission: "apps.launch",
+      handler: async ({ session, params }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const result = await apps.start({
+          id: params.id,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/stop`,
+      permission: "apps.launch",
+      handler: async ({ session, params }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const result = await apps.stop({
+          id: params.id,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/apps/{id}/health`,
+      permission: "apps.read",
+      handler: async ({ session, params }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const result = await apps.health(params.id);
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ id: params.id, state: result.state, health: result.health });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/apps/{id}/permissions`,
+      permission: "apps.read",
+      handler: ({ session, params }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        return json({ app: params.id, permissions: app.permissions ?? [] });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/permissions`,
+      permission: "apps.manage",
+      handler: ({ session, params, body }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const result = apps.decidePermissions({
+          id: params.id,
+          decisions: body?.decisions,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: params.id, results: result.results, permissions: result.app.permissions ?? [] });
       },
     },
   ];

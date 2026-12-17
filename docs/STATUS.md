@@ -10,10 +10,10 @@ has been reviewed and accepted as complete for the verified browser scope
 verification host and remains untested.
 
 **Platform state:** Stage 1 (the host-platform contract) is written, Stage 2 (rOS Core
-and read-only host integration) is implemented, and Stage 3 (the storage broker and the
-permission model) is implemented, all as `host/`, an unprivileged, loopback-only Node.js
-service with no npm dependencies. The application manager, the container runtime, and the
-Stage 6 features are not implemented.
+and read-only host integration) is implemented, Stage 3 (the storage broker and the
+permission model) is implemented, and Stage 4 (initial application management) is
+implemented, all as `host/`, an unprivileged, loopback-only Node.js service with no npm
+dependencies. The container runtime and the Stage 6 features are not implemented.
 
 ## Implemented in the current repository
 
@@ -42,7 +42,12 @@ Stage 6 features are not implemented.
 | Storage broker | `host/storage.js`: configured roots with a `system`, `user`, or `app` kind and an owner, path canonicalisation, `O_NOFOLLOW` plus a descriptor check, and read, write, list, and remove operations | Implemented prototype; verified by `node --test` (50 checks) |
 | Permission model | `host/grants.js` and `host/appidentity.js`: per-user and per-app grants over a root and path scope, `read-only` and `read-write` modes, revocation with history, and a registered application identity | Implemented prototype; verified by `node --test` (50 checks) |
 | Permissions window | `lib/desktop/permissions.js` signs in to the host service, lists the visible storage roots and the grants for the signed-in subject, and revokes a grant | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
-| Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2 and Stage 3 are implemented, later ones are planned |
+| Application manifest | `host/manifest.js`: versioned JSON schema 1, validation of identity, runtime, permissions, and resources; refusal of requests no runtime can enforce | Implemented prototype; verified by `node --test` (44 checks) |
+| Application catalogue | `host/catalogue.js`: a local directory of manifest files, read on every call; invalid and duplicate manifests are skipped and recorded | Implemented prototype; verified by `node --test` (44 checks) |
+| Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary; the `none` adapter is the only registered runtime | Implemented prototype; verified by `node --test` (44 checks) |
+| Application manager | `host/apps.js`: journalled and recoverable install, update, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting | Implemented prototype; verified by `node --test` (44 checks) |
+| Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
+| Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
 | Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
@@ -63,6 +68,12 @@ Stage 6 features are not implemented.
 ### Applications are not isolated
 
 `ros.apps.register()` stores JavaScript callbacks, and `ros.apps.launch()` calls them in the current browser page. The registry now validates names, rejects duplicate registration, and tracks window-backed tasks, but the execution model remains trusted bundled code. It is not a sandbox for third-party apps.
+
+The Stage 4 application manager in `host/apps.js` is a separate thing from
+`ros.apps`. It manages applications that live on the host service, and the only
+runtime it can install is `none`, which carries no executable code at all. A manifest
+that asks for the `web` or `oci` runtime is refused with `runtime_not_supported`.
+There is no code path in the service that executes an installed application.
 
 ### `.rdi` is an archive workflow
 
@@ -100,8 +111,11 @@ The following platform capabilities are not currently present:
 - Storage quotas, snapshots, and backup/restore.
 - Real host process/service management.
 - Host device monitoring and hardware policy.
-- Isolated third-party application execution.
-- Application catalogue, package manager, or signed app distribution.
+- Isolated third-party application execution. (Stage 4 implements the catalogue, the
+  install state, the permission requests, and the lifecycle, but the only runtime it
+  can install is `none`, which carries no code.)
+- Signed app distribution or a network application catalogue. (Stage 4 implements a
+  local catalogue directory; manifests are not signed.)
 - Docker, Podman, OCI runtime, or Compose integration.
 - Network service exposure and remote administration.
 - Backup/restore and platform update management.
@@ -252,8 +266,10 @@ Run against the current checkout with Node.js v22:
   returned, a file is read, traversal is refused with 400, a read-only root refuses a
   write, a `read-write` grant permits a write, a revoked grant refuses the write again,
   the grant history is returned, an application identity is registered and then listed,
-  `/api/v1/apps` is still free for the Stage 4 catalogue and answers 404, an unknown app
-  identity gives 400, a non-administrator granting to another user gives 403, and the
+  the identity registry and the Stage 4 application list answer separately (`/api/v1/apps`
+  returns an empty list and `/api/v1/app-identities` still lists the registered identity),
+  an unknown app identity gives 400, a non-administrator granting to another user gives
+  403, and the
   audit stream records `grant.create`, `grant.revoke`, and `storage.read`); and the
   grant authority rules for a non-administrator (a self-grant over a `system` root is
   refused with `system_root_requires_admin`, a grant over somebody else's root is
@@ -304,3 +320,100 @@ fixed and all now covered by the checks above:
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
 Stage 3 gaps listed in `docs/SECURITY.md`.
+
+### Application management verification (Stage 4)
+
+Run against the current checkout with Node.js v22:
+
+- `node --test host/test/apps.test.js` — 44 checks, 0 failures. They cover the manifest
+  (a well formed manifest is accepted, an unknown or missing schema version is refused,
+  an invalid id and an invalid version are refused, text that is not JSON is refused,
+  network and device permissions for a runtime that runs no code are refused with
+  `permission_not_enforceable`, resource limits that no runtime can enforce are refused
+  with `resource_limits_not_enforceable`, a traversal path in a storage permission is
+  refused, every request has a stable key, and versions compare numerically); the
+  catalogue (a valid manifest is read, a broken manifest is skipped with its reason, a
+  duplicate id keeps the first file and records the second, and a missing directory
+  yields an empty catalogue); the runtime contract (an adapter with no boundary is
+  refused, an adapter whose boundary is not enforced is refused, an incomplete adapter
+  is refused, a refused adapter is not registered, and a registered adapter reports its
+  boundary); and the application manager (an install leaves the permission request
+  pending, a second install is refused, an application that is not in the catalogue is
+  refused, no grant exists before approval, a start is refused while a request is
+  pending, an approval creates a real read-write grant, a request cannot be decided
+  twice, an invalid decision is refused, a start of a runtime that runs no code is
+  refused with `runtime_not_startable`, the health report says `not_applicable`, a
+  removal takes the grant with it, an interrupted install is replayed at startup and
+  ends installed with a pending request, a manifest that names a system root is
+  refused, and a manifest that names an unknown root is refused).
+- `node --test host/test/apps-security.test.js` — 19 checks, 0 failures. They run
+  against a real service with two accounts, an administrator and an ordinary member,
+  each with their own user root. The checks cover: an application that asks for
+  another user's root is refused with `permission_root_not_owned`; an application that
+  asks for a system root is refused with `system_root_not_grantable`; an application
+  that asks for the caller's own root installs with a pending request; one user's
+  application list does not contain another user's application; reading, deciding the
+  permission requests of, removing, starting, and updating another user's application
+  are all refused with 403; a second user cannot take over an installed application;
+  an administrator can decide another user's permission requests and remove the
+  application; an approval grants exactly the actions the manifest asked for — the
+  application can read its owner's root, cannot read the other user's root, and cannot
+  write; a manifest that asks for more access produces a new pending request and the
+  old grant is revoked, so the write stays refused until it is approved again; a
+  removal revokes the grant; a storage path that escapes the root is refused; a
+  manifest cannot reach the prototype chain; a manifest cannot inject a permission
+  kind that is not declared; a broken catalogue file is reported with its file name
+  only and does not leak the host path; and a broken file does not hide the valid
+  entries.
+- `node --test host/test/service.test.js host/test/storage.test.js host/test/apps.test.js
+  host/test/apps-security.test.js` — 142 checks, 0 failures, so the Stage 2 and Stage 3
+  behaviour did not regress. One Stage 3 check was updated because `/api/v1/apps` is
+  now the Stage 4 application list rather than a reserved path; it now asserts that the
+  identity registry and the application list answer separately.
+- Browser end-to-end check against a running `rosd` on 127.0.0.1:8787 with a `user`
+  root, a read-only `system` root, and a catalogue directory holding one manifest: the
+  desktop started behind a freshly created rDiskette; the Applications window opened;
+  signing in through the window form returned a live session and the window reported
+  the signed-in user; an application left behind by an earlier run was removed; the
+  catalogue entry was listed with its `no-code` isolation boundary shown as enforced;
+  pressing **Install** installed the application and the window reported that its
+  permission requests needed review; the request was shown as pending; a storage
+  request that declared the application was refused with 403 before approval; a start
+  was refused with `permissions_pending`; pressing **Approve** created the grant and
+  the request was shown as approved; a storage request that declared the application
+  then returned 200; pressing **Remove** removed the application and the window
+  reported that its grants were revoked; and the storage request was refused with 403
+  again. This check ran in headless Chromium, Firefox, and WebKit — 21 checks per
+  engine, 63 of 63 in total — with no unexpected console errors.
+- The Stage 3 browser end-to-end check was re-run after the new modules were added:
+  42 of 42 checks passed, so the Permissions window did not regress.
+- The full browser harness was re-run after the new modules were added: 23 of 23 logic
+  checks pass in headless Chromium, Firefox, and WebKit, with 0 problems.
+
+Defects found and fixed during this stage. Two were found by the browser verification:
+the Applications window listed the installed application before the list had been
+refreshed, so the request state was read from a stale render; and the browser check
+itself raced that refresh, which showed up as a WebKit-only failure. The remaining
+defects were found by a review of the Stage 4 code:
+
+- The application manager used `await` inside functions that were not `async`, so the
+  install, update, and removal paths threw rather than completing. Every asynchronous
+  step is now awaited properly.
+- A permission request was keyed by the root and the path alone, so a manifest that
+  asked for more access than before inherited the old decision. The access level is
+  now part of the key, and the grant behind the replaced request is revoked.
+- The catalogue was read once and cached, so a manifest the operator fixed was not
+  picked up. It is now read on every call.
+- The `apps.launch` permission was in the vocabulary but not in the bootstrap
+  administrator's permission list, so the start and stop endpoints were unreachable
+  for a fresh install.
+- The application manager checked ownership only for update and removal, so deciding a
+  permission request, starting, and stopping relied entirely on the route layer. The
+  manager now refuses a caller who does not own the application for all five
+  operations, and an administrator is recognised explicitly.
+- The start and stop audit records named the application's owner rather than the
+  caller, so an administrator acting on somebody else's application was recorded as
+  the owner. The audit actor is now the caller in every case.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
+Stage 4 gaps listed in `docs/SECURITY.md`.

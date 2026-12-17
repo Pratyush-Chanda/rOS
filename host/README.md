@@ -4,7 +4,8 @@
 authenticated, permission-checked view of the host. It is **not** a shell and does not
 accept host commands.
 
-**Status: implemented for the Stage 2 and Stage 3 scope, verified by `node --test`.** The
+**Status: implemented for the Stage 2, Stage 3, and Stage 4 scope, verified by
+`node --test`.** The
 endpoint contract is specified in [../docs/API.md](../docs/API.md); the threat model and
 identity rules are in [../docs/HOST_SERVICE.md](../docs/HOST_SERVICE.md) and
 [../docs/IDENTITY.md](../docs/IDENTITY.md); the storage model is in
@@ -38,7 +39,8 @@ Every key has a default, so an empty configuration object is valid. See
   "logLevel": "info",
   "logFile": null,
   "stateDir": "state",
-  "storageRoots": []
+  "storageRoots": [],
+  "catalogueDir": null
 }
 ```
 
@@ -74,6 +76,27 @@ for administrators. An application acts for the user that owns it, so an applica
 owned by `admin` may use a `user` root owned by `admin`; it never reaches another
 user's root, and a user never reaches an application's private root directly.
 
+### Application catalogue
+
+`catalogueDir` is the directory that holds the application manifests. It is optional;
+without it the catalogue is empty.
+
+```json
+{
+  "catalogueDir": "/srv/ros/catalogue"
+}
+```
+
+Each file in the directory is a JSON manifest. The catalogue is read on every call, so
+a manifest the operator adds or fixes is picked up without restarting the service. A
+manifest that does not validate is skipped and reported by `GET /api/v1/catalogue`
+rather than taking the catalogue down. See [../docs/MANIFEST.md](../docs/MANIFEST.md)
+for the schema.
+
+The only runtime the service can install is `none`, which carries no executable code.
+A manifest that asks for the `web` or `oci` runtime is refused with
+`runtime_not_supported`.
+
 ## Tests
 
 ```sh
@@ -88,6 +111,18 @@ and the audit stream.
 `test/storage.test.js` adds the Stage 3 checks: path canonicalisation, traversal and
 symlink refusal, read-only roots, the grant store, revocation and history, the
 user/app/system separation, and the storage and grant API.
+
+`test/apps.test.js` adds the Stage 4 checks: manifest validation, the catalogue, the
+runtime adapter contract, the permission request and approval flow, and the
+journalled install, update, and removal.
+
+`test/apps-security.test.js` adds the Stage 4 adversarial checks. They run two users
+against one service: one user cannot read, decide, start, stop, update, or remove
+another user's application, cannot install an application that asks for another user's
+root or for a system root, and cannot take over an installed application; an
+administrator can; an approval grants exactly the actions the manifest asked for; a
+manifest that asks for more access produces a new pending request; and untrusted
+manifest content cannot escape its root or reach the prototype chain.
 
 ## Layout
 
@@ -104,3 +139,7 @@ user/app/system separation, and the storage and grant API.
 | `storage.js` | Storage broker: roots, path canonicalisation, safe file operations |
 | `grants.js` | Grant store: subjects, scopes, modes, evaluation, revocation, history |
 | `appidentity.js` | Application identity registry |
+| `manifest.js` | Versioned application manifest schema and validation |
+| `catalogue.js` | Application catalogue: a local directory of manifest files |
+| `runtime.js` | Runtime adapter contract and the isolation-boundary check |
+| `apps.js` | Application manager: install state, permission requests, lifecycle |

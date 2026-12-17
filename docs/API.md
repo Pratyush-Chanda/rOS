@@ -243,17 +243,130 @@ Who may issue a grant:
 parameter is stored with the revocation. A non-administrator may revoke a grant made
 to itself or to an application it owns.
 
-### 6.5 Applications (Stage 4, planned)
+### 6.5 Applications (Stage 4, implemented)
+
+The application endpoints are implemented in `host/apps.js` and described in detail in
+`docs/MANIFEST.md`. The manifest schema is versioned and a manifest is untrusted
+input: the service validates it, shows the requests to the owner, and grants nothing
+until the owner decides.
 
 | Method | Path | Permission | Stage | Description |
 | --- | --- | --- | --- | --- |
-| GET | `/api/v1/apps` | `apps.read` | 4 | Catalogue metadata and install/update state |
-| GET | `/api/v1/apps/{id}` | `apps.read` | 4 | Detail for one application |
-| POST | `/api/v1/apps/{id}/install` | `apps.manage` | 4 | Install an application |
-| POST | `/api/v1/apps/{id}/update` | `apps.manage` | 4 | Update an application |
-| DELETE | `/api/v1/apps/{id}` | `apps.manage` | 4 | Remove an application |
-| POST | `/api/v1/apps/{id}/start` | `apps.launch` | 4 | Start an application |
-| POST | `/api/v1/apps/{id}/stop` | `apps.launch` | 4 | Stop an application |
+| GET | `/api/v1/catalogue` | `apps.read` | 4 | The catalogue entries and any refused manifest files |
+| GET | `/api/v1/runtimes` | `apps.read` | 4 | The runtime kinds the service can run, with their isolation boundaries |
+| GET | `/api/v1/apps` | `apps.read` | 4 | The installed applications |
+| GET | `/api/v1/apps/{id}` | `apps.read` | 4 | Detail for one installed application |
+| POST | `/api/v1/apps/{id}/install` | `apps.manage` | 4 | Install an application from the catalogue |
+| POST | `/api/v1/apps/{id}/update` | `apps.manage` | 4 | Update an installed application |
+| DELETE | `/api/v1/apps/{id}` | `apps.manage` | 4 | Remove an installed application |
+| POST | `/api/v1/apps/{id}/start` | `apps.launch` | 4 | Start an installed application |
+| POST | `/api/v1/apps/{id}/stop` | `apps.launch` | 4 | Stop an installed application |
+| GET | `/api/v1/apps/{id}/health` | `apps.read` | 4 | The runtime's health report for one application |
+| GET | `/api/v1/apps/{id}/permissions` | `apps.read` | 4 | The permission requests of one application |
+| POST | `/api/v1/apps/{id}/permissions` | `apps.manage` | 4 | Decide the pending permission requests |
+
+`GET /api/v1/catalogue` returns the entries and the errors separately. A manifest file
+that does not validate is skipped, not fatal:
+
+```json
+{
+  "entries": [
+    { "manifest": { "schemaVersion": 1, "id": "notes", "…": "…" }, "installed": false }
+  ],
+  "errors": [
+    { "file": "broken.json", "reason": "invalid_json", "detail": "…" }
+  ]
+}
+```
+
+`GET /api/v1/runtimes` reports the boundary each runtime actually enforces:
+
+```json
+{
+  "runtimes": [
+    {
+      "kind": "none",
+      "isolation": {
+        "boundary": "no-code",
+        "description": "The application carries no executable code. …",
+        "enforced": true
+      }
+    }
+  ]
+}
+```
+
+An application record is returned with these fields:
+
+```json
+{
+  "app": {
+    "id": "notes",
+    "name": "Notes",
+    "version": "1.0.0",
+    "publisher": "rOS",
+    "summary": "A small notes application.",
+    "state": "installed",
+    "owner": "admin",
+    "runtime": "none",
+    "installedAt": "2026-12-17T09:00:00.000Z",
+    "updatedAt": "2026-12-17T09:00:00.000Z",
+    "failureReason": null,
+    "permissions": [
+      {
+        "key": "storage:user::read-only",
+        "kind": "storage",
+        "root": "user",
+        "path": "",
+        "access": "read-only",
+        "decision": "pending",
+        "decidedAt": null
+      }
+    ]
+  }
+}
+```
+
+`POST /api/v1/apps/{id}/permissions` takes the decisions:
+
+```json
+{ "decisions": [ { "key": "storage:user::read-only", "decision": "approved" } ] }
+```
+
+`decision` is `approved` or `denied`. Approving a request creates a real grant in the
+grant store; denying one creates nothing. A request that has already been decided is
+reported per-request as `already_decided` rather than being changed again.
+
+Ownership rules:
+
+- A non-administrator sees and manages only the applications they own.
+- An administrator sees and manages all of them.
+- Installing an application registers an application identity, so a grant can name it.
+- Removing an application revokes every grant it held before it releases its identity.
+
+Failure reasons:
+
+| Reason | Status | Meaning |
+| --- | --- | --- |
+| `not_in_catalogue` | 404 | No catalogue entry with that id |
+| `already_installed` | 409 | The application is already installed |
+| `already_current` | 409 | The catalogue version is the installed version |
+| `not_newer` | 409 | The catalogue version is older than the installed version |
+| `permissions_pending` | 409 | A permission request has not been decided |
+| `runtime_not_supported` | 400 | No runtime adapter with an enforced boundary serves that kind |
+| `runtime_not_startable` | 400 | The runtime has nothing to start (the `none` runtime) |
+| `unknown_root` | 400 | The manifest names a root the service does not know |
+| `system_root_not_grantable` | 403 | The manifest names a system root |
+| `permission_root_not_owned` | 403 | The manifest names a root the owner does not own |
+| `root_read_only` | 403 | The manifest asks for write access to a read-only root |
+| `not_owner` | 403 | The caller does not own the application |
+| `already_decided` | 409 (per request) | The request already has a decision |
+| `unknown_request` | 404 (per request) | No request with that key |
+
+A start with a pending permission request is refused with `permissions_pending`, and
+so is a start of a runtime that has nothing to start. The `none` runtime is refused
+with `runtime_not_startable`: an application that carries no code has nothing to
+start, and the service says so rather than pretending.
 
 ## 7. Data conventions
 
@@ -286,12 +399,18 @@ to itself or to an application it owns.
 ## 10. Not implemented yet
 
 The Stage 2 service skeleton, session handling, the read-only host information
-endpoints, the audit event stream, and the Stage 3 storage and grant endpoints are
-implemented in `host/` and described above. The Stage 4 application endpoints
-(catalogue, install, update, uninstall, lifecycle) are still planned; only the Stage 3
-application *identity* registry exists, which is what grants are attached to. The
-identity registry lives at `/api/v1/app-identities`, so `/api/v1/apps` stays free for
-the Stage 4 catalogue.
+endpoints, the audit event stream, the Stage 3 storage and grant endpoints, and the
+Stage 4 application management endpoints are implemented in `host/` and described
+above.
+
+The Stage 4 implementation supports only the `none` runtime, which carries no
+executable code. A manifest that asks for the `web` or `oci` runtime is refused with
+`runtime_not_supported`. The container runtime is Stage 5 work and is refused until
+an adapter with a tested isolation boundary exists.
+
+The application *identity* registry remains separate from the application list. It
+lives at `/api/v1/app-identities` and is what grants are attached to; `/api/v1/apps`
+is the installed application list.
 
 The following are also still planned and are not implemented anywhere in the repository:
 

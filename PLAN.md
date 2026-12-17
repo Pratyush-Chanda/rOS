@@ -248,12 +248,67 @@ catalogue, container runtimes, and any remote access.
 
 ## Stage 4 — Initial application management
 
-- [ ] Define and version the rOS application manifest.
-- [ ] Implement catalogue metadata, install state, update state, and uninstall state.
-- [ ] Establish the permission-request and approval experience.
-- [ ] Define lifecycle operations and health reporting.
-- [ ] Support only runtimes with an explicit, tested isolation boundary.
-- [ ] Make install, update, and removal operations transactional or recoverable.
+- [x] Define and version the rOS application manifest. (`host/manifest.js`, `docs/MANIFEST.md`; a versioned JSON schema with strict validation, verified by the test suite)
+- [x] Implement catalogue metadata, install state, update state, and uninstall state. (`host/catalogue.js`, `host/apps.js`; catalogue entries and the `available`, `installing`, `installed`, `updating`, `removing`, and `failed` states, verified by the test suite)
+- [x] Establish the permission-request and approval experience. (`host/apps.js`, `host/api.js`, `lib/desktop/appmanager.js`; requests are pending until decided, approval issues a real grant, and only the owner or an administrator may decide, verified by the test suite and the browser end-to-end check)
+- [x] Define lifecycle operations and health reporting. (`host/runtime.js`, `host/api.js`; `start`, `stop`, and `health` over the runtime adapter contract, verified by the test suite)
+- [x] Support only runtimes with an explicit, tested isolation boundary. (`host/runtime.js`; an adapter is refused unless it declares an enforced boundary, and the only supported runtime in this stage is the `none` boundary, verified by the test suite)
+- [x] Make install, update, and removal operations transactional or recoverable. (`host/apps.js`; a journal records the in-flight operation so an interrupted run is completed on the next start, verified by the test suite)
+
+### 4.1 Stage 4 implementation record
+
+The application manifest is `host/manifest.js`, documented in `docs/MANIFEST.md`. A manifest is a
+JSON document with a `schemaVersion` of 1, an application id, a semantic `version`, a runtime
+kind, and a permission list. Validation is strict: an unknown field, a malformed id, a
+non-semantic version, or an unenforceable permission is refused with a reason rather than
+silently dropped. A permission that the declared runtime cannot enforce — network or device
+access, or a resource limit, for the `none` runtime — is refused at validation time, so a
+manifest cannot promise a control that the platform does not implement.
+
+The catalogue is `host/catalogue.js`. It reads a configured directory of manifest files on
+every call, so the catalogue can be changed without restarting the service. An invalid file
+or a duplicate application id is skipped and reported in the error list rather than
+replacing a valid entry or aborting the whole listing.
+
+The runtime contract is `host/runtime.js`. An adapter must provide `create`, `start`, `stop`,
+`status`, `health`, and `remove`, and must declare an isolation boundary — `no-code`,
+`process`, or `container` — together with a description and an `enforced` flag. An adapter
+that omits the boundary, or declares one that is not enforced, is refused. The only adapter
+shipped in this stage is the `none` adapter, whose boundary is `no-code`: it carries
+metadata and permissions but runs no third-party code, so it cannot be presented as
+isolated execution.
+
+The application manager is `host/apps.js`. Install, update, and removal are journalled: the
+in-flight operation is written to the state file before it begins, and `recover()` replays an
+interrupted install, update, or removal when the service starts. A failed operation is
+recorded with its reason rather than leaving the record in an indeterminate state. The state
+file is written atomically with mode 0600 in a state directory with mode 0700.
+
+Permissions are requested, not granted. An install turns each manifest permission into a
+pending request; a request that could never be honoured — an unknown storage root, a
+`system` root, a root the caller does not own, or a `read-write` request against a
+read-only root — is refused at install time. Approval creates a real grant in the Stage 3
+grant store and denial revokes one. The
+access level is part of the request key, so a manifest that changes from `read-only` to
+`read-write` produces a new pending request rather than widening an existing grant
+silently. Removing an application revokes every grant it held.
+
+The browser side adds an Applications window (`lib/desktop/appmanager.js`) that signs in,
+lists the catalogue and the installed applications, installs, updates, removes, starts and
+stops applications, and shows each pending permission request with approve and deny
+controls. Every value from the service is rendered as text.
+
+Verification evidence is recorded in `docs/STATUS.md`: 63 Stage 4 host-service checks pass
+— 44 for the manifest, catalogue, runtime contract, and manager, and 19 adversarial checks
+that run two users against one service — and the 79 earlier checks still pass, so 142 in
+all. A browser end-to-end check installs an application, shows the pending request,
+confirms that storage is refused before approval and allowed after it, removes the
+application, and confirms that storage is refused again — 63 of 63 checks in headless
+Chromium, Firefox, and WebKit — the Stage 3 browser check still passes 42 of 42, and the
+full browser harness still passes 23 of 23 logic checks in all three.
+
+Not in this stage: an executing runtime, image provenance and digest pinning, network and
+device permissions, multi-service applications, and a remote catalogue.
 
 ## Stage 5 — Container runtime integration
 

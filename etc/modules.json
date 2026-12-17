@@ -21,6 +21,7 @@
   "diskman",
   { "name": "hostclient", "path": "/initrd/init/modules/hostclient.js" },
   { "name": "hoststatus", "path": "/lib/desktop/hoststatus.js" },
+  { "name": "appmanager", "path": "/lib/desktop/appmanager.js" },
   { "name": "permissions", "path": "/lib/desktop/permissions.js" },
   { "name": "panel", "path": "/lib/desktop/panel.js" },
   { "name": "desktop", "path": "/lib/desktop/desktop.js" },

@@ -143,7 +143,43 @@ The next part of `host/` is the storage broker and the permission model that gua
   in, lists the visible roots and the grants for the signed-in subject, and revokes a
   grant.
 
-The application manager below is still to be implemented.
+### Implemented application management (Stage 4)
+
+The next part of `host/` is the application management layer. It is where the
+permission model stops being a list of grants and becomes something an owner
+decides about.
+
+- `host/manifest.js` is the versioned application manifest schema. A manifest is JSON,
+  declares `schemaVersion`, and describes an application: its identity, its version,
+  the runtime it needs, the permissions it asks for, and the resource limits it wants.
+  A manifest is untrusted input and is never executed. A request that no runtime
+  could enforce is refused at parse time rather than accepted and ignored. The schema
+  is documented in [MANIFEST.md](MANIFEST.md).
+- `host/catalogue.js` is the catalogue. It is a local directory of manifest files that
+  is read on every call, so a manifest the operator adds or fixes is picked up without
+  restarting the service. A manifest that does not validate is skipped and recorded
+  with its reason rather than taking the catalogue down.
+- `host/runtime.js` is the runtime adapter contract. The application manager never
+  talks to a runtime directly; it talks to an adapter that declares an isolation
+  boundary and states that the boundary is enforced. An adapter that does not is
+  refused at registration. The only registered adapter is the `none` adapter, which
+  carries no executable code; the container adapter is Stage 5 work and is refused
+  until it exists and has been tested.
+- `host/apps.js` is the application manager. It owns the installed applications, their
+  state, their permission requests, and the grants behind an approved request.
+  Installing an application creates permission requests that are *pending*; nothing is
+  granted until the owner decides, and an application with a pending request cannot
+  start. Approving a request creates a real grant in the Stage 3 grant store, subject
+  to the same ownership rules. Removing an application revokes every grant it held
+  before it releases its identity. Install, update, and removal are journalled and
+  every step is idempotent, so an interrupted operation is replayed at startup and
+  ends in the same place as one that was never interrupted.
+- `lib/desktop/appmanager.js` is the browser-side applications window. It lists the
+  catalogue and the installed applications, shows the isolation boundary each runtime
+  actually enforces, and offers the install, start, stop, update, and remove controls
+  and the approve and deny controls for permission requests.
+
+The container runtime below is still to be implemented.
 
 ### Intended services
 

@@ -29,10 +29,19 @@ const PERMISSION_ENDPOINTS = Object.freeze({
   storageRoots: "/api/v1/storage/roots",
 });
 
+/** Endpoints used by the application manager. They are not polled by default. */
+const APP_ENDPOINTS = Object.freeze({
+  catalogue: "/api/v1/catalogue",
+  runtimes: "/api/v1/runtimes",
+  apps: "/api/v1/apps",
+});
+
+
 ros.hostclient = {
   STATE,
   endpoints: ENDPOINTS,
   permissionEndpoints: PERMISSION_ENDPOINTS,
+  appEndpoints: APP_ENDPOINTS,
 
   _baseUrl: DEFAULT_BASE_URL,
   _origin: DEFAULT_ORIGIN,
@@ -239,7 +248,7 @@ ros.hostclient = {
    * service when the request failed.
    */
   async request(target, { method = "GET", body = null, appId = undefined } = {}) {
-    const path = ENDPOINTS[target] ?? PERMISSION_ENDPOINTS[target] ?? target;
+    const path = ENDPOINTS[target] ?? PERMISSION_ENDPOINTS[target] ?? APP_ENDPOINTS[target] ?? target;
     const headers = { Origin: this._origin };
     if (body !== null) headers["Content-Type"] = "application/json";
     if (method !== "GET" && method !== "HEAD" && this._csrfToken) {
@@ -288,6 +297,88 @@ ros.hostclient = {
     const query = new URLSearchParams({ id: String(id ?? "") });
     if (reason) query.set("reason", String(reason));
     return this.request(`${PERMISSION_ENDPOINTS.grants}?${query.toString()}`, { method: "DELETE" });
+  },
+
+  // --- Stage 4: catalogue and application management ----------------------------
+
+  /** List the catalogue entries the service offers. */
+  async listCatalogue() {
+    return this.request(APP_ENDPOINTS.catalogue);
+  },
+
+  /** List the runtime kinds the service can run, with their isolation boundaries. */
+  async listRuntimes() {
+    return this.request(APP_ENDPOINTS.runtimes);
+  },
+
+  /** List the installed applications. */
+  async listApps() {
+    return this.request(APP_ENDPOINTS.apps);
+  },
+
+  /** One installed application. */
+  async getApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}`);
+  },
+
+  /** The permission requests of one installed application. */
+  async listAppPermissions(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/permissions`);
+  },
+
+  /** The health report of one installed application. */
+  async appHealth(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/health`);
+  },
+
+  /** Install one catalogue application. */
+  async installApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/install`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** Update one installed application. */
+  async updateApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/update`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** Remove one installed application. */
+  async removeApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  /** Start one installed application. */
+  async startApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/start`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** Stop one installed application. */
+  async stopApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/stop`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /**
+   * Decide the pending permission requests of one application.
+   * decisions: [{ key, decision }] where decision is "approved" or "denied".
+   */
+  async decideAppPermissions(id, decisions) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/permissions`, {
+      method: "POST",
+      body: { decisions: Array.isArray(decisions) ? decisions : [] },
+    });
   },
 
   /** Refresh every documented read-only endpoint once. */

@@ -17,6 +17,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   logFile: null,
   stateDir: "state",
   storageRoots: [],
+  catalogueDir: null,
   session: {
     lifetimeSeconds: 3600,
     idleTimeoutSeconds: 900,
@@ -144,6 +145,9 @@ export function validateConfig(raw) {
   if (typeof merged.stateDir !== "string" || !merged.stateDir) {
     throw new Error('Configuration value "stateDir" must be a non-empty string');
   }
+  if (merged.catalogueDir !== null && typeof merged.catalogueDir !== "string") {
+    throw new Error('Configuration value "catalogueDir" must be a string path or null');
+  }
 
   requireInteger(merged.session.lifetimeSeconds, "session.lifetimeSeconds", { min: 60, max: 86400 });
   requireInteger(merged.session.idleTimeoutSeconds, "session.idleTimeoutSeconds", { min: 60, max: 86400 });
@@ -161,6 +165,7 @@ export function validateConfig(raw) {
     logFile: merged.logFile ? path.resolve(merged.logFile) : null,
     stateDir: path.resolve(merged.stateDir),
     storageRoots: validateRoots(merged.storageRoots),
+    catalogueDir: merged.catalogueDir ? path.resolve(merged.catalogueDir) : null,
     session: { ...merged.session },
     limits: { ...merged.limits },
   };
