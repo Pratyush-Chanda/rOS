@@ -58,12 +58,12 @@ been run against a live Podman daemon.
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
 | Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal, and protection for the last administrator | Implemented prototype; verified by `node --test` (46 checks) |
 | Backups and restore | `host/backup.js`: a backup of the configured roots with a per-file digest manifest, verification, and a restore that refuses to overwrite | Implemented prototype; verified by `node --test` (15 checks) |
-| Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (36 checks) |
+| Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, checked against a public-address rule before and during the request, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (46 checks) |
 | Tasks, notifications, monitoring | `host/tasks.js`: scheduled tasks over a fixed action vocabulary and target ids, a bounded run history, bounded notifications, and a monitoring report that raises a notification on a state change only | Implemented prototype; verified by `node --test` (41 checks) |
 | Remote access | `host/remote.js`: the trusted-proxy list, the allowed public origins, the public host name, the TLS termination mode, a readiness report, and proxy configuration returned as text | Implemented prototype; verified by `node --test` (39 checks) |
 | Device policy | `host/devices.js`: a device inventory, a policy layer, a separate per-subject decision layer, revocation, and a bounded history | Implemented prototype; verified by `node --test` (45 checks); it decides and records access but does not yet hand a device to a runtime |
 | Updates and recovery | `host/updates.js`: a two-step check and apply, digest pinning enforced, rollback to the previous digest, recovery points, and a bounded journal | Implemented prototype; verified by `node --test` (23 checks) |
-| Import and export | `host/portability.js`: export of application definitions and of an allow-listed configuration subset, and a two-step import that validates before it records | Implemented prototype; verified by `node --test` (28 checks) |
+| Import and export | `host/portability.js`: export of application definitions and of an allow-listed configuration subset, and a two-step import that validates before it records; an application can only be exported by its owner or an administrator | Implemented prototype; verified by `node --test` (32 checks) |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
@@ -577,14 +577,19 @@ Run against the current checkout with Node.js v22:
   symlink is recorded as skipped and is not restored, a path that escapes the root is
   refused, a backup that does not exist is refused, and the state file is written with
   mode 0600.
-- `node --test host/test/repository.test.js` — 36 checks, 0 failures. They cover the
+- `node --test host/test/repository.test.js` — 46 checks, 0 failures. They cover the
   repository: a source is added and listed, a source with a non-HTTPS URL is refused,
   a source with credentials in the URL is refused, a source with an unsupported scheme
   is refused, a refresh fetches with credentials omitted and redirects refused, the
   content type and the length are checked before the body is read, an entry that is
   not a valid manifest is refused, an entry whose image is not pinned by digest is
   refused, a duplicate entry is refused, the refresh history is recorded, and a source
-  that does not exist is refused.
+  that does not exist is refused; and the public-address rule (a loopback, private,
+  link-local, carrier-grade NAT, multicast, reserved, unique-local, or IPv4-mapped
+  address is refused, a public address is accepted, a local-only host name is
+  refused, a source that names a private address is refused when it is added, and a
+  refresh is refused when the host resolves to a private address, to a mix that
+  includes one, or to nothing at all).
 - `node --test host/test/tasks.test.js` — 41 checks, 0 failures. They cover the task
   store: a task is created with a known action, an unknown action is refused, a task
   that carries a command, a script, or an argument list is refused with
@@ -616,15 +621,17 @@ Run against the current checkout with Node.js v22:
   result, a rollback restores the previous digest, a rollback with no history is
   refused, a recovery point id that does not match the accepted pattern is refused,
   the journal is bounded, and the state file is written with mode 0600.
-- `node --test host/test/portability.test.js` — 28 checks, 0 failures. They cover the
+- `node --test host/test/portability.test.js` — 32 checks, 0 failures. They cover the
   portability service: an application definition is exported and can be read back, the
   configuration export carries only the allow-listed keys and not the host path of the
   catalogue directory, an export of the configuration can be imported again, an
   application document that is not valid is refused, an import is recorded and is not
   applied until it is explicitly applied, an invalid document is recorded as rejected,
-  and the state file is written with mode 0600.
-- `node --test host/test/*.test.js` — 467 checks, 0 failures: 191 from Stages 2–5 and
-  276 from Stage 6, so the earlier behaviour did not regress. The command is the glob
+  and the state file is written with mode 0600; and the ownership rule on the export
+  (the owner may export an application, another user may not, an administrator may,
+  and a caller that is not identified at all is refused).
+- `node --test host/test/*.test.js` — 481 checks, 0 failures: 191 from Stages 2–5 and
+  290 from Stage 6, so the earlier behaviour did not regress. The command is the glob
   form; `node --test host/test/` asks Node to load the directory as a module and
   fails with `MODULE_NOT_FOUND` on this Node version, which is an argument quirk
   rather than a test failure.
@@ -651,6 +658,29 @@ Defects found and fixed during this stage. All were found by running the new cod
   host, which can never match behind a reverse proxy. The same-site check now
   delegates to the public-origin check, because behind a proxy both the desktop and
   the API are reached at the public host.
+
+Two further defects were found by a security review of the Stage 6 code after it
+was first committed, and were fixed in the same stage:
+
+- **The single-application export did not check ownership.** The export of every
+  application filtered by owner, but the export of one application did not, so any
+  caller holding `apps.read` could export an application belonging to somebody
+  else. The export now applies the same rule as every other operation on an
+  application: only the owner or an administrator may export it, and a caller who
+  does not own it is told the application does not exist, so the refusal does not
+  confirm that the id is a real one. A caller that supplies no owner at all is
+  refused too.
+- **A repository source could reach a host-internal address.** The fetch
+  required HTTPS and refused a redirect, but nothing stopped a source from naming
+  a loopback, private, or link-local address — including the cloud metadata
+  address. The service runs on the host and can reach host-internal services that
+  the browser cannot, so a source could have used the service as a proxy into
+  them. A source is now checked against a public-address rule when it is added
+  and again before every fetch: the host name must be one that can only mean a
+  public host, and every address it resolves to must be public. The request is
+  made with `node:https` and a `lookup` that checks the address as it is used,
+  so a name that resolved to a public address when it was checked and to a
+  private one when the connection was made is refused rather than connected to.
 
 Known limitations at the end of Stage 6. These are recorded rather than glossed over:
 

@@ -416,8 +416,8 @@ startup rather than being silently ignored.
 
 Verification, recorded in full in `docs/STATUS.md`:
 
-- `node --test host/test/*.test.js` — 467 checks, 0 failures: 191 from Stages 2–5
-  and 276 from Stage 6. The command is the glob form; `node --test host/test/`
+- `node --test host/test/*.test.js` — 481 checks, 0 failures: 191 from Stages 2–5
+  and 290 from Stage 6. The command is the glob form; `node --test host/test/`
   asks Node to load the directory as a module and fails with `MODULE_NOT_FOUND`
   on this Node version, which is an argument quirk rather than a test failure.
 - Per track: users 46, devices 45, tasks 41, remote 39, repository 36,
@@ -433,7 +433,12 @@ accept, an export that mapped a permission request onto the wrong field, a test
 fixture that shared one root across its cases, a monitor that did not persist the
 states it had seen, a monitor whose notification overwrote that persisted state,
 and a readiness check that compared the public host with the bind host and could
-never pass behind a proxy. The details are in `docs/STATUS.md`.
+never pass behind a proxy. A security review of the stage found two more and they
+were fixed in the same stage: the single-application export did not check
+ownership, so any caller holding `apps.read` could export an application
+belonging to somebody else; and a repository source could name a host-internal
+address, which would have used the service as a proxy into something the browser
+cannot reach. The details are in `docs/STATUS.md`.
 
 **Known limitations, recorded rather than glossed over.** Stage 6 changed no
 browser code, so the eight features are reachable through the host API only and

@@ -376,6 +376,21 @@ across all of them.
   manifest schema before it is recorded as usable. An import document is
   validated before it is recorded, and an invalid document is recorded as
   rejected and never applied.
+- **A repository source can only name a public host.** The service runs on the
+  host, so a source that pointed at a loopback, private, or link-local address
+  would use the service as a proxy into host-internal services the browser
+  cannot reach. A source is checked when it is added and again before every
+  fetch: the scheme must be HTTPS, the host name must be one that can only mean
+  a public host, and every address the name resolves to must be public. The
+  request is made with `node:https` and a `lookup` that checks the address as
+  it is used, so a name that resolved to a public address when it was checked
+  and to a private one when the connection was made — a rebinding answer — is
+  refused rather than connected to.
+- **An application is exported only by its owner.** The single-application
+  export applies the same ownership rule as every other operation on an
+  application: only the owner or an administrator may export it, and a caller
+  who does not own it is told the application does not exist, so the refusal
+  does not confirm that the id is a real one.
 - **An import is a two-step operation.** `POST /api/v1/portability/import` records
   a document and returns an id; nothing takes effect until
   `POST /api/v1/portability/imports/{id}/apply`. A configuration export carries

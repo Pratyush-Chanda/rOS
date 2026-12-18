@@ -330,12 +330,26 @@ export function createPortabilityService({ apps = null, config = null, logger = 
 
   /**
    * Export one installed application.
+   *
+   * owner:    the caller. An application belonging to somebody else is not
+   *           exportable by them.
+   * isAdmin:  an administrator may export any application.
+   *
    * Returns { ok: true, document } or { ok: false, reason }.
    */
-  function exportApp(id) {
+  function exportApp(id, { owner = null, isAdmin = false } = {}) {
     if (!apps) return { ok: false, reason: "applications_unavailable" };
     const app = apps.get(id);
     if (!app) return { ok: false, reason: "not_found" };
+    // The same rule the application manager applies to every other operation on
+    // an application: only its owner, or an administrator, may act on it. A
+    // caller who does not own it is told the application does not exist, so the
+    // refusal does not confirm that the id is a real one. A caller that supplies
+    // no owner at all is refused too, so a new caller cannot reach every
+    // application by forgetting to pass one.
+    if (!isAdmin && (!owner || app.owner !== owner)) {
+      return { ok: false, reason: "not_found" };
+    }
     const document = exportApplication(app);
     if (!document) return { ok: false, reason: "invalid_manifest" };
     return { ok: true, document };
@@ -541,7 +555,8 @@ export function portabilityRoutes(ctx) {
       path: `${API_PREFIX}/portability/export/application/{id}`,
       permission: "apps.read",
       handler: ({ session, params }) => {
-        const result = service.exportApp(params.id);
+        const isAdmin = session.permissions.includes("system.admin");
+        const result = service.exportApp(params.id, { owner: session.user, isAdmin });
         if (!result.ok) {
           const status = result.reason === "not_found" ? 404 : 400;
           audit?.record({

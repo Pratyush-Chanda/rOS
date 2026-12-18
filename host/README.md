@@ -205,9 +205,9 @@ cd host && ROS_CONTAINER_ENGINE=docker \
 
 The eight Stage 6 test files add the feature checks: `test/users.test.js` (46),
 `test/devices.test.js` (45), `test/tasks.test.js` (41), `test/remote.test.js` (39),
-`test/repository.test.js` (36), `test/portability.test.js` (28),
+`test/repository.test.js` (46), `test/portability.test.js` (32),
 `test/updates.test.js` (23), and `test/backup.test.js` (15). Together with the
-earlier files the suite is 467 checks.
+earlier files the suite is 481 checks.
 
 ## Layout
 

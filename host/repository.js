@@ -23,7 +23,10 @@
  */
 
 import crypto from "node:crypto";
+import dns from "node:dns";
 import fs from "node:fs";
+import https from "node:https";
+import net from "node:net";
 import path from "node:path";
 
 import { parseManifest } from "./manifest.js";
@@ -42,6 +45,140 @@ export const REPOSITORY_HISTORY_LIMIT = 100;
 export const SOURCE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 const SOURCE_KINDS = Object.freeze(["local", "http"]);
+
+/**
+ * Host names that only ever resolve inside a local network.
+ *
+ * A repository source is a place on the public internet. A name that can only
+ * mean "something on my own network" is not that, and the service must not be
+ * used to reach it — the service runs on the host and can reach host-internal
+ * services that the browser cannot.
+ */
+const LOCAL_HOSTNAME_SUFFIXES = Object.freeze([
+  ".localhost",
+  ".localdomain",
+  ".local",
+  ".internal",
+  ".intranet",
+  ".home.arpa",
+  ".lan",
+]);
+
+/**
+ * Decide whether an IPv4 address is a public, globally routable address.
+ *
+ * Everything that is not public is refused: the loopback and the unspecified
+ * address, the private ranges, the carrier-grade NAT range, the link-local
+ * range (which is where the cloud metadata service lives), the protocol
+ * assignment and documentation ranges, the benchmarking range, and the
+ * multicast and reserved ranges.
+ */
+export function isPublicIpv4(address) {
+  const parts = String(address).split(".");
+  if (parts.length !== 4) return false;
+  const octets = parts.map((part) => Number.parseInt(part, 10));
+  if (octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) return false;
+  const [a, b] = octets;
+  if (a === 0) return false; // 0.0.0.0/8, "this network"
+  if (a === 10) return false; // 10.0.0.0/8, private
+  if (a === 127) return false; // 127.0.0.0/8, loopback
+  if (a === 100 && b >= 64 && b <= 127) return false; // 100.64.0.0/10, carrier-grade NAT
+  if (a === 169 && b === 254) return false; // 169.254.0.0/16, link-local
+  if (a === 172 && b >= 16 && b <= 31) return false; // 172.16.0.0/12, private
+  if (a === 192 && b === 0) return false; // 192.0.0.0/24, protocol assignments
+  if (a === 192 && b === 168) return false; // 192.168.0.0/16, private
+  if (a === 198 && (b === 18 || b === 19)) return false; // 198.18.0.0/15, benchmarking
+  if (a === 198 && b === 51) return false; // 198.51.100.0/24, documentation
+  if (a === 203 && b === 0) return false; // 203.0.113.0/24, documentation
+  if (a >= 224) return false; // multicast, reserved, broadcast
+  return true;
+}
+
+/**
+ * Expand an IPv6 address into its eight 16-bit groups, or return null if the
+ * text is not an IPv6 address.
+ */
+function expandIpv6(address) {
+  let text = String(address).toLowerCase().split("%")[0];
+  // An embedded IPv4 address becomes the last two groups.
+  const lastColon = text.lastIndexOf(":");
+  if (text.includes(".")) {
+    const octets = text.slice(lastColon + 1).split(".").map((part) => Number.parseInt(part, 10));
+    if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+      return null;
+    }
+    const high = (octets[0] << 8) | octets[1];
+    const low = (octets[2] << 8) | octets[3];
+    text = `${text.slice(0, lastColon + 1)}${high.toString(16)}:${low.toString(16)}`;
+  }
+  const halves = text.split("::");
+  if (halves.length > 2) return null;
+  const head = halves[0] ? halves[0].split(":") : [];
+  const tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+  const missing = 8 - head.length - tail.length;
+  if (halves.length === 1 ? missing !== 0 : missing < 1) return null;
+  const groups = [...head, ...(halves.length === 2 ? Array(missing).fill("0") : []), ...tail];
+  if (groups.length !== 8) return null;
+  const parsed = [];
+  for (const group of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(group)) return null;
+    parsed.push(Number.parseInt(group, 16));
+  }
+  return parsed;
+}
+
+/**
+ * Decide whether an IPv6 address is a public, globally routable address.
+ */
+export function isPublicIpv6(address) {
+  const groups = expandIpv6(address);
+  if (!groups) return false;
+  if (groups.every((group) => group === 0)) return false; // ::, unspecified
+  if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return false; // ::1
+  // An address that carries an IPv4 address in its low 32 bits is judged by that
+  // IPv4 address: IPv4-mapped (::ffff:0:0/96), IPv4-compatible (::/96), and
+  // NAT64 (64:ff9b::/96) all reach an IPv4 destination.
+  const embedded = groups.slice(0, 5).every((group) => group === 0) && (groups[5] === 0 || groups[5] === 0xffff);
+  const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b;
+  if (embedded || nat64) {
+    const octets = [groups[6] >> 8, groups[6] & 0xff, groups[7] >> 8, groups[7] & 0xff];
+    return isPublicIpv4(octets.join("."));
+  }
+  if ((groups[0] & 0xfe00) === 0xfc00) return false; // fc00::/7, unique local
+  if ((groups[0] & 0xffc0) === 0xfe80) return false; // fe80::/10, link-local
+  if ((groups[0] & 0xff00) === 0xff00) return false; // ff00::/8, multicast
+  if (groups[0] === 0x2001 && groups[1] === 0x0db8) return false; // 2001:db8::/32, documentation
+  return true;
+}
+
+/**
+ * Decide whether an address is public.
+ *
+ * An address that is not a valid IP address at all is not public.
+ */
+export function isPublicAddress(address) {
+  const text = String(address ?? "").trim();
+  const family = net.isIP(text);
+  if (family === 4) return isPublicIpv4(text);
+  if (family === 6) return isPublicIpv6(text);
+  return false;
+}
+
+/**
+ * Decide whether a host name can only name something on a local network.
+ */
+export function isPublicHostname(hostname) {
+  const name = String(hostname ?? "").toLowerCase().replace(/\.$/, "");
+  if (!name) return false;
+  if (name === "localhost") return false;
+  for (const suffix of LOCAL_HOSTNAME_SUFFIXES) {
+    if (name.endsWith(suffix)) return false;
+  }
+  // A name with no dot is a search-domain name. It only resolves inside a
+  // network the operator controls.
+  if (!name.includes(".")) return false;
+  return true;
+}
 
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -165,19 +302,102 @@ export function parseIndex(text) {
 }
 
 /**
+ * A DNS lookup that refuses to hand back a non-public address.
+ *
+ * This is installed as the `lookup` option of the HTTPS request, so it runs at
+ * the moment the connection is made. A name that resolved to a public address
+ * when it was checked and to a private one when the connection was made — a
+ * rebinding answer — is refused here rather than connected to.
+ */
+function publicLookup(hostname, options, callback) {
+  dns.lookup(hostname, { all: true, verbatim: true }, (error, addresses) => {
+    if (error) {
+      callback(error);
+      return;
+    }
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0) {
+      callback(new Error("host_unresolved"));
+      return;
+    }
+    const blocked = list.find((entry) => !isPublicAddress(entry.address));
+    if (blocked) {
+      callback(new Error("address_not_public"));
+      return;
+    }
+    if (options && options.all) {
+      callback(null, list);
+      return;
+    }
+    callback(null, list[0].address, list[0].family);
+  });
+}
+
+/**
+ * The default request used to retrieve a remote index.
+ *
+ * It is built on `node:https` rather than on `fetch` for two reasons: it never
+ * follows a redirect, and it accepts a `lookup` option, so the address the
+ * connection actually uses is checked as it is used. It sends no cookie, no
+ * authorization header, and no credential of any kind.
+ */
+function createSafeFetch() {
+  return function safeFetch(target, options = {}) {
+    return new Promise((resolve, reject) => {
+      const request = https.request(
+        target,
+        {
+          method: "GET",
+          headers: { accept: "application/json", ...(options.headers ?? {}) },
+          lookup: publicLookup,
+        },
+        (response) => {
+          const chunks = [];
+          let size = 0;
+          response.on("data", (chunk) => {
+            size += chunk.length;
+            if (size > MAX_INDEX_BYTES) {
+              request.destroy(new Error("index_too_large"));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          response.on("end", () => {
+            resolve({
+              ok: response.statusCode >= 200 && response.statusCode < 300,
+              status: response.statusCode,
+              headers: {
+                get: (name) => response.headers[String(name).toLowerCase()] ?? null,
+              },
+              text: async () => Buffer.concat(chunks).toString("utf8"),
+            });
+          });
+        },
+      );
+      request.on("error", reject);
+      request.end();
+    });
+  };
+}
+
+/**
  * Create the repository service.
  *
- * catalogue:  the Stage 4 catalogue. Its `directory` is where a refreshed manifest
- *             is written; its `read()` is what the merged listing is built from.
- * stateDir:   where the repository state file lives.
- * fetchImpl:  the fetch used to retrieve a remote index. Injected so the tests never
- *             touch the network.
+ * catalogue:   the Stage 4 catalogue. Its `directory` is where a refreshed manifest
+ *              is written; its `read()` is what the merged listing is built from.
+ * stateDir:    where the repository state file lives.
+ * fetchImpl:   the request used to retrieve a remote index. Injected so the tests
+ *              never touch the network. The default is the request above, which
+ *              checks the address it connects to.
+ * resolveImpl: the DNS resolver used to check a host name before it is fetched.
+ *              Injected so the tests never touch the network.
  */
 export function createRepositoryService({
   catalogue,
   stateDir,
   logger = null,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = createSafeFetch(),
+  resolveImpl = (hostname) => dns.promises.lookup(hostname, { all: true, verbatim: true }),
   now = () => new Date(),
 } = {}) {
   if (!catalogue || typeof catalogue.read !== "function") {
@@ -310,6 +530,16 @@ export function createRepositoryService({
       // be a remote host at all.
       if (parsed.protocol !== "https:") {
         return { ok: false, reason: "unsupported_scheme" };
+      }
+      // A source that names an address literal is checked here, where no name
+      // lookup is needed. A host name is checked when it is resolved, at the
+      // point the index is fetched.
+      const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+      if (net.isIP(hostname) && !isPublicAddress(hostname)) {
+        return { ok: false, reason: "address_not_public" };
+      }
+      if (!net.isIP(hostname) && !isPublicHostname(hostname)) {
+        return { ok: false, reason: "host_not_public" };
       }
       normalisedUrl = parsed.toString();
     } else {
@@ -486,13 +716,69 @@ export function createRepositoryService({
   // --- remote index -------------------------------------------------------------
 
   /**
+   * Check that a URL names a public host before anything is requested.
+   *
+   * The service runs on the host, so a source that pointed at a loopback
+   * address, a private address, or a link-local address would let a caller use
+   * the service to reach something the browser cannot reach. The check runs
+   * before the request: the scheme must be https, the host name must be one
+   * that can only mean a public host, and every address the name resolves to
+   * must be public.
+   */
+  async function checkPublicTarget(url) {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { ok: false, reason: "invalid_url" };
+    }
+    if (parsed.protocol !== "https:") {
+      return { ok: false, reason: "unsupported_scheme" };
+    }
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+    // An address literal is judged on its own.
+    if (net.isIP(hostname)) {
+      return isPublicAddress(hostname)
+        ? { ok: true }
+        : { ok: false, reason: "address_not_public" };
+    }
+    if (!isPublicHostname(hostname)) {
+      return { ok: false, reason: "host_not_public" };
+    }
+    let addresses;
+    try {
+      addresses = await resolveImpl(hostname);
+    } catch {
+      return { ok: false, reason: "host_unresolved" };
+    }
+    const list = Array.isArray(addresses) ? addresses : [];
+    if (list.length === 0) {
+      return { ok: false, reason: "host_unresolved" };
+    }
+    for (const entry of list) {
+      const address = typeof entry === "string" ? entry : entry?.address;
+      if (!isPublicAddress(address)) {
+        return { ok: false, reason: "address_not_public" };
+      }
+    }
+    return { ok: true };
+  }
+
+  /**
    * Fetch a remote index.
    *
    * The request carries no credentials and no cookies, and redirects are not
    * followed: a 3xx answer is refused rather than chased, so a source cannot bounce
-   * the service to another host or to another scheme.
+   * the service to another host or to another scheme. The host is checked before
+   * the request, and the address the connection uses is checked again as it is
+   * used.
    */
   async function fetchIndex(source) {
+    const target = await checkPublicTarget(source.url);
+    if (!target.ok) {
+      return { ok: false, reason: target.reason, detail: null };
+    }
+
     let response;
     try {
       response = await fetchImpl(source.url, {

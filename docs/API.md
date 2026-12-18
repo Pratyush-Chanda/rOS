@@ -509,6 +509,17 @@ document and returns an id, and the import only takes effect through
 `POST /api/v1/portability/imports/{id}/apply`. A document that fails validation is
 recorded as rejected and never applied.
 
+Exporting one application follows the ownership rule that every other operation on
+an application follows: only the owner, or a caller holding `system.admin`, may
+export it. A caller who does not own it is refused with `not_found`, the same
+answer as an id that names no application.
+
+A repository source must name a public host. A source that names a private,
+loopback, or link-local address is refused with `address_not_public`, and a source
+that names a local-only host name is refused with `host_not_public`. A refresh is
+refused the same way when the host resolves to a non-public address
+(`address_not_public`) or does not resolve (`host_unresolved`).
+
 ## 7. Data conventions
 
 - JSON property names are `camelCase`.

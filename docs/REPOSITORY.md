@@ -45,7 +45,7 @@ The request that fetches a remote index:
 
 - uses **HTTPS only**. A plain-http source would carry the index in the clear; a
   `file:` or `data:` source is not a remote host at all. Both are refused.
-- sends **no credentials and no cookies** (`credentials: "omit"`).
+- sends **no credentials and no cookies**.
 - **does not follow a redirect**. A 3xx answer is refused (`redirect_refused`)
   rather than chased, so a source cannot bounce the service to another host or to
   another scheme.
@@ -55,6 +55,35 @@ The request that fetches a remote index:
 
 The scheme is checked again at the point the URL is used, not only when the source
 was added.
+
+### The source must name a public host
+
+The service runs on the host. A source that pointed at a loopback address, a
+private address, or a link-local address would let a caller use the service to
+reach something on the host that the browser cannot reach. The cloud metadata
+address `169.254.169.254` is a link-local address and is refused with it.
+
+A source is checked against this rule in two places:
+
+- **When the source is added.** The scheme must be HTTPS, and the host must be
+  either an address literal that is public or a name that can only mean a public
+  host. A source that names a private address is refused with
+  `address_not_public`; a source that names a local-only name — `localhost`,
+  `*.localdomain`, `*.local`, `*.internal`, `*.intranet`, `*.home.arpa`, `*.lan`,
+  or a name with no dot at all — is refused with `host_not_public`.
+- **Before every fetch.** The host name is resolved and every address it
+  resolves to must be public. A name that resolves to a private address is
+  refused with `address_not_public`, and a name that does not resolve is refused
+  with `host_unresolved`.
+
+The request itself is made with `node:https` and a `lookup` that checks the
+address **as it is used**. This closes the gap between checking a name and
+connecting to it: a name that resolved to a public address when it was checked
+and to a private one when the connection was made — a rebinding answer — is
+refused at the connection rather than connected to.
+
+The rules are exported as `isPublicAddress`, `isPublicIpv4`, `isPublicIpv6`, and
+`isPublicHostname` so they can be checked directly.
 
 ## What a refresh may touch
 
@@ -117,7 +146,7 @@ is a bounded record (100 entries) of what each refresh added, updated, and remov
 
 ## Verification
 
-`host/test/repository.test.js` — 36 checks:
+`host/test/repository.test.js` — 46 checks:
 
 - a well-formed index is accepted; a wrong schema version, entries that are not an
   array, a manifest whose image is named by a tag, an entry id that is not a plain

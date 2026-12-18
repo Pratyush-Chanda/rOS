@@ -18,6 +18,8 @@ import {
   MAX_INDEX_BYTES,
   REPOSITORY_INDEX_SCHEMA_VERSION,
   createRepositoryService,
+  isPublicAddress,
+  isPublicHostname,
   parseIndex,
   validateIndex,
 } from "../repository.js";
@@ -69,12 +71,24 @@ function fakeFetch({ status = 200, body = "", headers = {}, url = "https://examp
   return impl;
 }
 
-function makeService(fetchImpl = fakeFetch()) {
+/**
+ * A resolver that answers with a public address.
+ *
+ * The service resolves a host name before it fetches it, so the tests need a
+ * resolver that does not touch the network. The name used by the fixture is
+ * `example.test`, which is a documentation name and never resolves.
+ */
+function fakeResolve(address = "93.184.216.34") {
+  return async () => [{ address, family: 4 }];
+}
+
+function makeService(fetchImpl = fakeFetch(), resolveImpl = fakeResolve()) {
   const catalogue = createCatalogue({ directory: catalogueDir });
   return createRepositoryService({
     catalogue,
     stateDir,
     fetchImpl,
+    resolveImpl,
   });
 }
 
@@ -453,6 +467,117 @@ describe("repository — the listing and the history", () => {
     service.addSource({ id: "local", kind: "local" });
     const result = await service.refresh("local", { actor: "tester" });
     assert.equal(result.ok, true);
+    assert.equal(fetchImpl.calls.length, 0);
+  });
+});
+
+describe("repository address rules", () => {
+  it("refuses an address that is not public", () => {
+    // Loopback, unspecified, private, link-local (where the cloud metadata
+    // service lives), carrier-grade NAT, multicast, and reserved.
+    for (const address of [
+      "127.0.0.1",
+      "127.10.20.30",
+      "0.0.0.0",
+      "10.0.0.1",
+      "172.16.0.1",
+      "172.31.255.255",
+      "192.168.1.1",
+      "169.254.169.254",
+      "100.64.0.1",
+      "224.0.0.1",
+      "255.255.255.255",
+      "::1",
+      "::",
+      "fc00::1",
+      "fd12:3456::1",
+      "fe80::1",
+      "ff02::1",
+      "::ffff:127.0.0.1",
+      "::ffff:169.254.169.254",
+      "64:ff9b::7f00:1",
+    ]) {
+      assert.equal(isPublicAddress(address), false, `${address} should not be public`);
+    }
+  });
+
+  it("accepts an address that is public", () => {
+    for (const address of ["93.184.216.34", "8.8.8.8", "1.1.1.1", "2606:2800:220:1::1"]) {
+      assert.equal(isPublicAddress(address), true, `${address} should be public`);
+    }
+  });
+
+  it("refuses a text that is not an address at all", () => {
+    for (const value of ["", "example.test", "999.1.1.1", "not an address", null, undefined]) {
+      assert.equal(isPublicAddress(value), false);
+    }
+  });
+
+  it("refuses a host name that can only name a local network", () => {
+    for (const name of [
+      "localhost",
+      "localhost.localdomain",
+      "printer.local",
+      "metadata.internal",
+      "db.home.arpa",
+      "host.lan",
+      "buildserver",
+      "",
+    ]) {
+      assert.equal(isPublicHostname(name), false, `${name} should not be a public host name`);
+    }
+  });
+
+  it("accepts a host name that can name a public host", () => {
+    for (const name of ["example.test", "registry.example.com", "a.b.c.example.org"]) {
+      assert.equal(isPublicHostname(name), true, `${name} should be a public host name`);
+    }
+  });
+
+  it("refuses a source that names a private address", () => {
+    const service = makeService();
+    const result = service.addSource({ id: "internal", kind: "http", url: "https://169.254.169.254/index.json" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "address_not_public");
+  });
+
+  it("refuses a source that names a local host name", () => {
+    const service = makeService();
+    const result = service.addSource({ id: "internal", kind: "http", url: "https://metadata.internal/index.json" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "host_not_public");
+  });
+
+  it("refuses a refresh whose host resolves to a private address", async () => {
+    const fetchImpl = fakeFetch({ body: index([entry("notes")]) });
+    const service = makeService(fetchImpl, fakeResolve("10.1.2.3"));
+    service.addSource({ id: "remote", kind: "http", url: "https://example.test/index.json" });
+    const result = await service.refresh("remote", { actor: "tester" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "address_not_public");
+    assert.equal(fetchImpl.calls.length, 0);
+  });
+
+  it("refuses a refresh when one of several addresses is not public", async () => {
+    const fetchImpl = fakeFetch({ body: index([entry("notes")]) });
+    const service = makeService(fetchImpl, async () => [
+      { address: "93.184.216.34", family: 4 },
+      { address: "127.0.0.1", family: 4 },
+    ]);
+    service.addSource({ id: "remote", kind: "http", url: "https://example.test/index.json" });
+    const result = await service.refresh("remote", { actor: "tester" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "address_not_public");
+    assert.equal(fetchImpl.calls.length, 0);
+  });
+
+  it("refuses a refresh whose host does not resolve", async () => {
+    const fetchImpl = fakeFetch({ body: index([entry("notes")]) });
+    const service = makeService(fetchImpl, async () => []);
+    service.addSource({ id: "remote", kind: "http", url: "https://example.test/index.json" });
+    const result = await service.refresh("remote", { actor: "tester" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "host_unresolved");
     assert.equal(fetchImpl.calls.length, 0);
   });
 });

@@ -108,12 +108,21 @@ it is running from. The differences are a list for the operator to apply by hand
 `GET /api/v1/portability/export/applications` exports only the caller's own
 applications, unless the caller holds `system.admin`.
 
+`GET /api/v1/portability/export/application/{id}` exports one application and
+applies the same rule: only the application's owner, or a caller holding
+`system.admin`, may export it. A caller who does not own it is refused with
+`not_found`, which is the same answer as an id that names no application, so the
+refusal does not confirm that the id is a real one.
+
 Every export and every import is written to the audit stream.
 
 ## Security notes
 
 - An export is a download. The configuration export is `system.admin` only, because
   it describes the shape of the platform.
+- An application export follows the ownership rule that every other operation on
+  an application follows. Holding `apps.read` is not the same as owning the
+  application.
 - An import never changes the running configuration. It produces a candidate and a
   difference report.
 - A manifest that arrives through an import is held to exactly the rules a manifest
@@ -131,7 +140,7 @@ Every export and every import is written to the audit stream.
 
 ## Verification
 
-`host/test/portability.test.js` — 28 checks:
+`host/test/portability.test.js` — 32 checks:
 
 - the export carries only the named keys, and carries no credential, session,
   audit, state, log, or host path;

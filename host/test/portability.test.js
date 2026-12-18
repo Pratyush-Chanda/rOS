@@ -260,7 +260,36 @@ describe("portability — the service", () => {
 
   it("exports an installed application", () => {
     const service = createPortabilityService({ apps });
+    const result = service.exportApp("notes", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.document.id, "notes");
+  });
+
+  it("refuses to export an application when the caller is not identified", () => {
+    const service = createPortabilityService({ apps });
     const result = service.exportApp("notes");
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "not_found");
+  });
+
+  it("exports an application to its owner", () => {
+    const service = createPortabilityService({ apps });
+    const result = service.exportApp("notes", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.document.id, "notes");
+  });
+
+  it("refuses to export an application to somebody who does not own it", () => {
+    const service = createPortabilityService({ apps });
+    const result = service.exportApp("notes", { owner: "bob" });
+    assert.equal(result.ok, false);
+    // The refusal does not confirm that the id names a real application.
+    assert.equal(result.reason, "not_found");
+  });
+
+  it("lets an administrator export an application they do not own", () => {
+    const service = createPortabilityService({ apps });
+    const result = service.exportApp("notes", { owner: "bob", isAdmin: true });
     assert.equal(result.ok, true);
     assert.equal(result.document.id, "notes");
   });
