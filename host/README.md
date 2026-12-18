@@ -4,8 +4,8 @@
 authenticated, permission-checked view of the host. It is **not** a shell and does not
 accept host commands.
 
-**Status: implemented for the Stage 2, Stage 3, Stage 4, and Stage 5 scope, verified by
-`node --test`.** The
+**Status: implemented for the Stage 2, Stage 3, Stage 4, Stage 5, and Stage 6 scope,
+verified by `node --test`.** The
 endpoint contract is specified in [../docs/API.md](../docs/API.md); the threat model and
 identity rules are in [../docs/HOST_SERVICE.md](../docs/HOST_SERVICE.md) and
 [../docs/IDENTITY.md](../docs/IDENTITY.md); the storage model is in
@@ -44,7 +44,11 @@ Every key has a default, so an empty configuration object is valid. See
 }
 ```
 
-Only loopback bind addresses are accepted. Remote access is not implemented yet.
+Only loopback bind addresses are accepted. Remote access is provided by a reverse proxy
+in front of the service: the proxy terminates TLS and forwards to `127.0.0.1`, and the
+service is told which proxy addresses to trust and which public origins to allow. See
+[../docs/REMOTE.md](../docs/REMOTE.md). The service generates proxy configuration as
+text; it never writes a proxy's configuration file and never starts a proxy.
 
 The session cookie is `SameSite=Strict`, so the desktop must be served from the same
 host name as the service. `localhost` and `127.0.0.1` are different sites: use
@@ -121,11 +125,38 @@ running as root, when the engine reports itself as rootful, or when the Docker
 socket is the default root-owned one — a `docker` engine therefore needs an
 explicit `endpoint` pointing at a rootless socket.
 
+### Stage 6 feature sections
+
+Each Stage 6 track has its own configuration section. Every section is optional and
+defaults to an empty object; the track's own service validates its own keys.
+
+```json
+{
+  "backups": {},
+  "repository": {},
+  "tasks": {},
+  "remote": {},
+  "devices": {},
+  "updates": {},
+  "platform": {}
+}
+```
+
+The sections are documented per track in [../docs/USERS.md](../docs/USERS.md),
+[../docs/BACKUP.md](../docs/BACKUP.md), [../docs/REPOSITORY.md](../docs/REPOSITORY.md),
+[../docs/TASKS.md](../docs/TASKS.md), [../docs/REMOTE.md](../docs/REMOTE.md),
+[../docs/DEVICES.md](../docs/DEVICES.md), [../docs/UPDATES.md](../docs/UPDATES.md), and
+[../docs/PORTABILITY.md](../docs/PORTABILITY.md).
+
 ## Tests
 
 ```sh
 cd host && node --test test/*.test.js
 ```
+
+Use the glob form. `node --test test/` asks Node to load the directory as a module and
+fails with `MODULE_NOT_FOUND` on Node 22; that is an argument quirk, not a test
+failure.
 
 The suite covers configuration validation, password hashing, cookie and CSRF handling,
 default-deny permission evaluation, routing, and the live service: authentication,
@@ -172,6 +203,12 @@ cd host && ROS_CONTAINER_ENGINE=docker \
   node --test test/container-live.test.js
 ```
 
+The eight Stage 6 test files add the feature checks: `test/users.test.js` (46),
+`test/devices.test.js` (45), `test/tasks.test.js` (41), `test/remote.test.js` (39),
+`test/repository.test.js` (36), `test/portability.test.js` (28),
+`test/updates.test.js` (23), and `test/backup.test.js` (15). Together with the
+earlier files the suite is 467 checks.
+
 ## Layout
 
 | File | Purpose |
@@ -192,3 +229,12 @@ cd host && ROS_CONTAINER_ENGINE=docker \
 | `runtime.js` | Runtime adapter contract and the isolation-boundary check |
 | `runtime-container.js` | Container adapter: rootless OCI engine, safe defaults, isolation read-back, digest pinning |
 | `apps.js` | Application manager: install state, permission requests, lifecycle |
+| `routes.js` | The API prefix and the response helpers shared by the feature modules |
+| `users.js` | User store: local accounts, roles, disabling, password change, removal |
+| `backup.js` | Backup service: copy the roots, digest manifest, verify, restore |
+| `repository.js` | Repository service: HTTPS sources, validated entries, refresh history |
+| `tasks.js` | Task service: scheduled tasks, notifications, service monitoring |
+| `remote.js` | Remote-access service: trusted proxies, public origins, readiness |
+| `devices.js` | Device service: inventory, policy layer, decision layer, history |
+| `updates.js` | Update service: check, apply, rollback, recovery points, journal |
+| `portability.js` | Portability service: export and two-step import |

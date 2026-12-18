@@ -395,14 +395,59 @@ Podman daemon. This is recorded in `docs/CONTAINERS.md` §9 and
 
 These are future possibilities, not commitments for the initial implementation:
 
-- [ ] Multi-user administration and role management.
-- [ ] Backups, restore, and storage snapshots.
-- [ ] Application catalogue and repository management.
-- [ ] Notifications, scheduled tasks, and service monitoring.
-- [ ] Secure remote access and reverse-proxy integration.
-- [ ] Hardware/device access with explicit policy.
-- [ ] Update management and recovery tools.
-- [ ] Import/export of application definitions and platform configuration.
+- [x] Multi-user administration and role management.
+- [x] Backups, restore, and storage snapshots.
+- [x] Application catalogue and repository management.
+- [x] Notifications, scheduled tasks, and service monitoring.
+- [x] Secure remote access and reverse-proxy integration.
+- [x] Hardware/device access with explicit policy.
+- [x] Update management and recovery tools.
+- [x] Import/export of application definitions and platform configuration.
+
+### 6.9 Stage 6 review record
+
+Stage 6 was delivered as eight independent tracks. Each track is a separate module
+under `host/` with its own permission in the fixed vocabulary, its own state file,
+its own documentation, and its own test file. The tracks share `host/routes.js`
+for the API prefix and the response helpers, because the feature modules cannot
+import `host/api.js` — `host/api.js` imports them. `host/config.js` carries one
+configuration section per track, and each section is validated as an object at
+startup rather than being silently ignored.
+
+Verification, recorded in full in `docs/STATUS.md`:
+
+- `node --test host/test/*.test.js` — 467 checks, 0 failures: 191 from Stages 2–5
+  and 276 from Stage 6. The command is the glob form; `node --test host/test/`
+  asks Node to load the directory as a module and fails with `MODULE_NOT_FOUND`
+  on this Node version, which is an argument quirk rather than a test failure.
+- Per track: users 46, devices 45, tasks 41, remote 39, repository 36,
+  portability 28, updates 23, backup 15 — all passing.
+- The browser harnesses were re-run after the host changes: `tests/run.html`
+  23/23 in Chromium, Firefox, and WebKit; the Stage 3 permissions check 42/42;
+  the Stage 4 application-manager check 63/63. No browser code changed in
+  Stage 6, and no regression was found.
+
+Six defects were found by running the new code and were fixed before this record
+was written: a configuration export that carried a key the import side did not
+accept, an export that mapped a permission request onto the wrong field, a test
+fixture that shared one root across its cases, a monitor that did not persist the
+states it had seen, a monitor whose notification overwrote that persisted state,
+and a readiness check that compared the public host with the bind host and could
+never pass behind a proxy. The details are in `docs/STATUS.md`.
+
+**Known limitations, recorded rather than glossed over.** Stage 6 changed no
+browser code, so the eight features are reachable through the host API only and
+have no administrative user interface yet. The device track decides and records
+access but does not yet hand a device descriptor to an application runtime, and
+the service does not scan the host by itself — the inventory comes from an
+injected scanner. The backup covers the configured roots only. The update track
+updates application images, not the host operating system and not the host
+service. The remote track produces proxy configuration as text for an operator to
+install; it does not write a proxy's configuration file and does not start a
+proxy, and the service still binds to loopback only. The repository track is not
+a signed distribution channel — a digest pins content, not provenance. The
+Stage 5 Podman limitation still stands: the Podman path has never been run
+against a live daemon.
 
 ## Change control
 

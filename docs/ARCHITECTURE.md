@@ -219,6 +219,48 @@ decides about.
 See `docs/CONTAINERS.md` for the engine evaluation, the exact boundary, the
 permission translation, and what cannot be enforced.
 
+### Implemented platform features (Stage 6)
+
+Stage 6 added eight independent feature tracks to the same host service. Each track
+is a separate module with its own permission, its own state file, and its own
+documentation, and each one is created only when its configuration section is present.
+None of them changes the browser desktop, and none of them changes the service's
+loopback-only binding.
+
+| Track | Module | Permission | Document |
+| --- | --- | --- | --- |
+| Multi-user administration and roles | `host/users.js` | `users.manage` | `docs/USERS.md` |
+| Backups, restore, snapshots | `host/backup.js` | `backups.manage` | `docs/BACKUP.md` |
+| Application repository management | `host/repository.js` | `repository.manage` | `docs/REPOSITORY.md` |
+| Tasks, notifications, monitoring | `host/tasks.js` | `tasks.manage` | `docs/TASKS.md` |
+| Remote access and reverse proxy | `host/remote.js` | `remote.manage` | `docs/REMOTE.md` |
+| Hardware device policy | `host/devices.js` | `devices.manage` | `docs/DEVICES.md` |
+| Update management and recovery | `host/updates.js` | `updates.manage` | `docs/UPDATES.md` |
+| Import and export | `host/portability.js` | `platform.manage` | `docs/PORTABILITY.md` |
+
+The shared design points across the tracks:
+
+- **The route contract lives in `host/routes.js`.** The feature modules do not import
+  `host/api.js`, because `host/api.js` imports them. `host/routes.js` holds the API
+  prefix and the two response helpers that the modules need, so there is no import
+  cycle.
+- **Default deny, one permission per track.** The seven new permissions are part of
+  the fixed vocabulary in `host/policy.js`. A route without a declared permission is
+  unreachable.
+- **State is on disk, private, and bounded.** Every track keeps its state in its own
+  file under the state directory, written with mode 0600 in a 0700 directory, and
+  every list it keeps (history, journal, notifications) has a fixed cap.
+- **No track executes anything the caller wrote.** A scheduled task names an action
+  and a target id; a command, a script, or an argument list is refused. The update
+  track checks a digest through an injected checker. The repository track fetches
+  over HTTPS with credentials omitted and redirects refused.
+- **Imported and fetched content is untrusted.** Repository entries and import
+  documents are validated against the manifest schema before anything is recorded as
+  usable.
+- **The service does not write outside its own state.** The remote track returns a
+  proxy configuration as text; it never writes a proxy's configuration file and never
+  starts a proxy.
+
 ### Intended services
 
 #### rOS Core

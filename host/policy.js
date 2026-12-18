@@ -18,6 +18,15 @@ export const PERMISSIONS = Object.freeze([
   "apps.launch",
   "users.manage",
   "system.admin",
+  // Stage 6. Each one is a separate capability so that a role can hold the
+  // operation it needs without also holding the others.
+  "backups.manage",
+  "repository.manage",
+  "tasks.manage",
+  "remote.manage",
+  "devices.manage",
+  "updates.manage",
+  "platform.manage",
 ]);
 
 export const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);

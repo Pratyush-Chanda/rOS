@@ -20,6 +20,14 @@ import {
   hostUptime,
   serviceHealth,
 } from "./sysinfo.js";
+import { backupRoutes } from "./backup.js";
+import { deviceRoutes } from "./devices.js";
+import { portabilityRoutes } from "./portability.js";
+import { remoteRoutes } from "./remote.js";
+import { repositoryRoutes } from "./repository.js";
+import { tasksRoutes } from "./tasks.js";
+import { updatesRoutes } from "./updates.js";
+import { userRoutes } from "./users.js";
 
 export const API_PREFIX = "/api/v1";
 
@@ -184,6 +192,26 @@ export function matchRoute(routes, method, pathname) {
 }
 
 /**
+ * Build the Stage 6 route groups.
+ *
+ * Each Stage 6 feature module builds its own routes and declares its own
+ * permissions. A track whose service is not wired into the context contributes no
+ * routes at all, so an unconfigured feature is simply not reachable.
+ */
+function stage6Routes(ctx) {
+  const groups = [];
+  if (ctx.users) groups.push(userRoutes(ctx));
+  if (ctx.backups) groups.push(backupRoutes(ctx));
+  if (ctx.repository) groups.push(repositoryRoutes(ctx));
+  if (ctx.tasks) groups.push(tasksRoutes(ctx));
+  if (ctx.remote) groups.push(remoteRoutes(ctx));
+  if (ctx.devices) groups.push(deviceRoutes(ctx));
+  if (ctx.updates) groups.push(updatesRoutes(ctx));
+  if (ctx.apps || ctx.config) groups.push(portabilityRoutes(ctx));
+  return groups.flat();
+}
+
+/**
  * Build the route table.
  *
  * ctx: { config, sessions, audit, logger, startedAt, version }
@@ -260,6 +288,7 @@ export function createRoutes(ctx) {
   }
 
   return [
+    ...stage6Routes(ctx),
     {
       method: "GET",
       path: `${API_PREFIX}/health`,

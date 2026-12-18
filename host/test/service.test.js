@@ -92,6 +92,25 @@ describe("configuration", () => {
     assert.equal(config.host, "127.0.0.1");
     assert.equal(config.port, 8787);
   });
+
+  it("keeps the Stage 6 sections as objects", () => {
+    const config = validateConfig({});
+    for (const section of ["backups", "repository", "tasks", "remote", "devices", "updates", "platform"]) {
+      assert.deepEqual(config[section], {}, `${section} should default to an empty object`);
+    }
+  });
+
+  it("rejects a Stage 6 section that is not an object", () => {
+    for (const section of ["backups", "repository", "tasks", "remote", "devices", "updates", "platform"]) {
+      assert.throws(() => validateConfig({ [section]: "nope" }), new RegExp(section));
+      assert.throws(() => validateConfig({ [section]: [] }), new RegExp(section));
+    }
+  });
+
+  it("keeps the keys of a Stage 6 section", () => {
+    const config = validateConfig({ remote: { publicHost: "ros.example.test" } });
+    assert.equal(config.remote.publicHost, "ros.example.test");
+  });
 });
 
 describe("passwords", () => {

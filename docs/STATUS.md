@@ -12,11 +12,11 @@ verification host and remains untested.
 **Platform state:** Stage 1 (the host-platform contract) is written, Stage 2 (rOS Core
 and read-only host integration) is implemented, Stage 3 (the storage broker and the
 permission model) is implemented, Stage 4 (initial application management) is
-implemented, and Stage 5 (container runtime integration) is implemented, all as `host/`,
-an unprivileged, loopback-only Node.js service with no npm dependencies. The Stage 6
-features are not implemented. The container runtime is off by default and has been
-verified against a rootless Docker daemon; the Podman path has not been run against a
-live Podman daemon.
+implemented, Stage 5 (container runtime integration) is implemented, and Stage 6 (the
+eight platform feature tracks) is implemented, all as `host/`, an unprivileged,
+loopback-only Node.js service with no npm dependencies. The container runtime is off by
+default and has been verified against a rootless Docker daemon; the Podman path has not
+been run against a live Podman daemon.
 
 ## Implemented in the current repository
 
@@ -41,7 +41,7 @@ live Podman daemon.
 | Events and IPC | Browser `CustomEvent` helpers | Local page only |
 | Power | Reload page; attempt to close browser tab | Browser-only simulation |
 | Tauri integration | Detects Tauri and exposes limited window actions | Optional/partial |
-| Host service (`rosd`) | `host/`: HTTP service on 127.0.0.1, session cookie authentication, CSRF and origin enforcement, default-deny permission checks, structured logs, append-only audit stream, read-only host information endpoints | Implemented prototype; verified by `node --test` (29 checks) and by a browser end-to-end check |
+| Host service (`rosd`) | `host/`: HTTP service on 127.0.0.1, session cookie authentication, CSRF and origin enforcement, default-deny permission checks, structured logs, append-only audit stream, read-only host information endpoints | Implemented prototype; verified by `node --test` (32 checks) and by a browser end-to-end check |
 | Storage broker | `host/storage.js`: configured roots with a `system`, `user`, or `app` kind and an owner, path canonicalisation, `O_NOFOLLOW` plus a descriptor check, and read, write, list, and remove operations | Implemented prototype; verified by `node --test` (50 checks) |
 | Permission model | `host/grants.js` and `host/appidentity.js`: per-user and per-app grants over a root and path scope, `read-only` and `read-write` modes, revocation with history, and a registered application identity | Implemented prototype; verified by `node --test` (50 checks) |
 | Permissions window | `lib/desktop/permissions.js` signs in to the host service, lists the visible storage roots and the grants for the signed-in subject, and revokes a grant | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
@@ -56,6 +56,14 @@ live Podman daemon.
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
+| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal, and protection for the last administrator | Implemented prototype; verified by `node --test` (46 checks) |
+| Backups and restore | `host/backup.js`: a backup of the configured roots with a per-file digest manifest, verification, and a restore that refuses to overwrite | Implemented prototype; verified by `node --test` (15 checks) |
+| Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (36 checks) |
+| Tasks, notifications, monitoring | `host/tasks.js`: scheduled tasks over a fixed action vocabulary and target ids, a bounded run history, bounded notifications, and a monitoring report that raises a notification on a state change only | Implemented prototype; verified by `node --test` (41 checks) |
+| Remote access | `host/remote.js`: the trusted-proxy list, the allowed public origins, the public host name, the TLS termination mode, a readiness report, and proxy configuration returned as text | Implemented prototype; verified by `node --test` (39 checks) |
+| Device policy | `host/devices.js`: a device inventory, a policy layer, a separate per-subject decision layer, revocation, and a bounded history | Implemented prototype; verified by `node --test` (45 checks); it decides and records access but does not yet hand a device to a runtime |
+| Updates and recovery | `host/updates.js`: a two-step check and apply, digest pinning enforced, rollback to the previous digest, recovery points, and a bounded journal | Implemented prototype; verified by `node --test` (23 checks) |
+| Import and export | `host/portability.js`: export of application definitions and of an allow-listed configuration subset, and a two-step import that validates before it records | Implemented prototype; verified by `node --test` (28 checks) |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
@@ -109,27 +117,35 @@ The following platform capabilities are not currently present:
 
 - Real host filesystem access or storage broker. (Stage 3 implements a storage broker over
   an explicitly configured list of roots; it is not a general host filesystem view.)
-- Multi-user administration and role management.
 - Per-user and per-application grants, review, and revocation. (Stage 3 implements these for
   the host service's configured storage roots.)
-- Storage quotas, snapshots, and backup/restore.
+- Storage quotas and usage reporting per root. (Stage 6 implements backups and a restore of
+  the configured roots, but not quotas.)
 - Real host process/service management.
-- Host device monitoring and hardware policy.
+- Host device monitoring. (Stage 6 implements a device inventory, a policy, and a decision
+  record; it does not open a device and hand it to an application runtime.)
 - Isolated third-party application execution. (Stage 4 implements the catalogue, the
   install state, the permission requests, and the lifecycle, but the only runtime it
   can install is `none`, which carries no code.)
-- Signed app distribution or a network application catalogue. (Stage 4 implements a
-  local catalogue directory; manifests are not signed.)
-- Docker, Podman, OCI runtime, or Compose integration.
-- Network service exposure and remote administration.
-- Backup/restore and platform update management.
+- Signed app distribution or a trusted network application catalogue. (Stage 4 implements a
+  local catalogue directory and Stage 6 implements HTTPS repository sources; neither signs
+  manifests or verifies a publisher.)
+- Docker, Podman, OCI runtime, or Compose integration. (Stage 5 implements the container
+  adapter for rootless Podman and rootless Docker.)
+- Network service exposure. (Stage 6 implements the remote-access configuration and the
+  readiness checks for a reverse-proxy deployment; the service still binds to loopback and
+  the proxy is the operator's.)
+- Host operating system updates and host service self-update. (Stage 6 updates the
+  application images, not the host.)
+- Administrative user interface for the Stage 6 features. (The features are exposed
+  through the host API; the browser desktop was not changed in Stage 6.)
 
 ## Deferred
 
 Container execution (Stage 5) stays deferred until the storage, permission, and application
-stages have a reviewed security design, as recorded in `PLAN.md`. Remote access to the host
-service is not implemented; the service binds to loopback only and rejects any other bind
-address.
+stages have a reviewed security design, as recorded in `PLAN.md`. The service binds to
+loopback only and rejects any other bind address; remote access is through a reverse
+proxy that the operator installs.
 
 ## Verification status
 
@@ -281,7 +297,8 @@ Run against the current checkout with Node.js v22:
   of an application may use it and revoke that application's grant, and a request that
   declares an application owned by somebody else is refused with `app_not_owned`).
 - `cd host && node --test test/service.test.js` — 29 checks, 0 failures, so the Stage 2
-  behaviour did not regress.
+  behaviour did not regress. (This file now carries 32 checks: three were added in
+  Stage 6 for the configuration sections.)
 - Browser end-to-end check against a running `rosd` on 127.0.0.1:8787 with a `user` root
   and a read-only `system` root: the desktop started behind a freshly created rDiskette;
   the Permissions window opened; signing in through the window form returned a live
@@ -540,3 +557,122 @@ No browser code changed in Stage 5, and no regression was found.
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
 Stage 4 and Stage 5 gaps listed in `docs/SECURITY.md`.
+
+### Platform features verification (Stage 6)
+
+Run against the current checkout with Node.js v22:
+
+- `node --test host/test/users.test.js` — 46 checks, 0 failures. They cover the user
+  store: the role vocabulary is fixed, a user is created with a password of at least
+  twelve characters, a short password is refused, an invalid user name is refused, a
+  duplicate user is refused, the roles are replaced, an invalid role is refused, a
+  user can be disabled and re-enabled, a disabled user cannot sign in, the password
+  can be changed and the old one stops working, the last administrator cannot be
+  removed or demoted, a user cannot remove themselves, the password is never returned
+  by the store, and the state file is written with mode 0600.
+- `node --test host/test/backup.test.js` — 15 checks, 0 failures. They cover the
+  backup: the configured roots are copied into the backup, a manifest records a digest
+  per file, the backup verifies, a changed file fails the verification, a restore puts
+  the files back, a restore that would overwrite an existing file is refused, a
+  symlink is recorded as skipped and is not restored, a path that escapes the root is
+  refused, a backup that does not exist is refused, and the state file is written with
+  mode 0600.
+- `node --test host/test/repository.test.js` — 36 checks, 0 failures. They cover the
+  repository: a source is added and listed, a source with a non-HTTPS URL is refused,
+  a source with credentials in the URL is refused, a source with an unsupported scheme
+  is refused, a refresh fetches with credentials omitted and redirects refused, the
+  content type and the length are checked before the body is read, an entry that is
+  not a valid manifest is refused, an entry whose image is not pinned by digest is
+  refused, a duplicate entry is refused, the refresh history is recorded, and a source
+  that does not exist is refused.
+- `node --test host/test/tasks.test.js` — 41 checks, 0 failures. They cover the task
+  store: a task is created with a known action, an unknown action is refused, a task
+  that carries a command, a script, or an argument list is refused with
+  `command_not_allowed`, the target is an id that the service resolves and an unknown
+  target is refused, the interval is bounded, a task belongs to its owner and another
+  user may not read, change, run, or delete it, a run is recorded in the history, the
+  history is bounded, the notifications are bounded, a notification is raised when a
+  monitored application's state changes and not when it stays the same, and the state
+  file is written with mode 0600.
+- `node --test host/test/remote.test.js` — 39 checks, 0 failures. They cover the
+  remote-access configuration: a trusted proxy must be an IPv4 address or an IPv4
+  CIDR and anything else is refused, a wildcard origin is refused, the public host
+  name is validated, the forwarded-for header is believed only from a trusted proxy,
+  the readiness report lists its checks and is not ready while one of them fails, the
+  generated nginx and Caddy configurations forward to `127.0.0.1` and are returned as
+  text, and the service never writes a proxy configuration file.
+- `node --test host/test/devices.test.js` — 45 checks, 0 failures. They cover the
+  device policy: a path must be absolute, a path with `..` is refused, a path outside
+  the allowed prefix is refused, a prefix look-alike is refused, a control character
+  and a backslash are refused, a symlinked device is refused, a request that carries
+  a path is refused, a policy with no decision is refused, an approval permits the
+  access, a denial refuses it, a revocation refuses it again and withdraws the
+  decision, one user cannot see or decide another user's policy, an administrator can
+  see every policy and deny or revoke but cannot approve on somebody else's behalf,
+  the history is bounded, and the state file is written with mode 0600.
+- `node --test host/test/updates.test.js` — 23 checks, 0 failures. They cover the
+  update service: an image that is not pinned by digest is refused with
+  `image_not_pinned`, a check records what it found, an apply acts on a checked
+  result, a rollback restores the previous digest, a rollback with no history is
+  refused, a recovery point id that does not match the accepted pattern is refused,
+  the journal is bounded, and the state file is written with mode 0600.
+- `node --test host/test/portability.test.js` — 28 checks, 0 failures. They cover the
+  portability service: an application definition is exported and can be read back, the
+  configuration export carries only the allow-listed keys and not the host path of the
+  catalogue directory, an export of the configuration can be imported again, an
+  application document that is not valid is refused, an import is recorded and is not
+  applied until it is explicitly applied, an invalid document is recorded as rejected,
+  and the state file is written with mode 0600.
+- `node --test host/test/*.test.js` — 467 checks, 0 failures: 191 from Stages 2–5 and
+  276 from Stage 6, so the earlier behaviour did not regress. The command is the glob
+  form; `node --test host/test/` asks Node to load the directory as a module and
+  fails with `MODULE_NOT_FOUND` on this Node version, which is an argument quirk
+  rather than a test failure.
+
+Defects found and fixed during this stage. All were found by running the new code:
+
+- The portability export carried a `version` key that the import side did not accept,
+  so an exported configuration could not be imported back. The export now returns
+  only the allow-listed keys, and the importable subset is computed as the
+  intersection of the two lists.
+- The portability export mapped an application's permission requests onto a
+  `rootId` field, while the application record uses `root`. The exported permission
+  requests did not match the records they came from. The mapping now matches the
+  record shape, including the `device` field.
+- The backup test shared one fixture root across its cases, so files left by an
+  earlier case made a later restore fail with `already_exists`. The fixture now
+  empties the root and the state directory before each case.
+- The task monitor did not persist the states it had already seen, so every poll
+  looked like a first sighting. The seen states are now part of the state file.
+- The task monitor then still missed a real state change, because raising a
+  notification loads and saves the state file itself and overwrote the in-memory
+  seen map. The seen states are now written before the notifications are raised.
+- The remote readiness check compared the public host name with the service's bind
+  host, which can never match behind a reverse proxy. The same-site check now
+  delegates to the public-origin check, because behind a proxy both the desktop and
+  the API are reached at the public host.
+
+Known limitations at the end of Stage 6. These are recorded rather than glossed over:
+
+- **No administrative user interface.** Stage 6 changed no browser code. The eight
+  features are reachable through the host API only, and the desktop was not changed
+  to present them.
+- **The device policy decides and records; it does not hand out a device.** There is
+  no path yet from an approved device policy to an open device file descriptor in an
+  application runtime.
+- **The service does not scan the host by itself.** The device inventory comes from
+  an injected scanner, so the inventory is empty unless an operator supplies one.
+- **The backup covers the configured roots only.** It is not a host image backup and
+  not a system restore.
+- **The update track updates application images only.** It does not update the
+  operating system and does not update the host service itself.
+- **The remote track does not configure a proxy.** It produces the configuration as
+  text for an operator to install, and the readiness report cannot verify the
+  proxy's own certificate or cipher policy.
+- **The repository track is not a signed distribution channel.** A digest pins
+  content, not provenance.
+- **The Stage 5 Podman limitation still stands.** Podman was not verified against a
+  live daemon; see the Stage 5 section above.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
+Stage 4, Stage 5, and Stage 6 gaps listed in `docs/SECURITY.md`.

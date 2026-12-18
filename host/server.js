@@ -26,14 +26,22 @@ import {
 import { createAppIdentityRegistry, APP_ID_HEADER } from "./appidentity.js";
 import { createAppManager } from "./apps.js";
 import { createAuditStream } from "./audit.js";
+import { createBackupService } from "./backup.js";
 import { createCatalogue } from "./catalogue.js";
 import { loadConfig } from "./config.js";
+import { createDeviceService } from "./devices.js";
 import { createGrantStore } from "./grants.js";
 import { createLogger } from "./log.js";
+import { createPortabilityService } from "./portability.js";
 import { createRateLimiter, evaluatePermission, SAFE_METHODS } from "./policy.js";
+import { createRemoteService } from "./remote.js";
+import { createRepositoryService } from "./repository.js";
 import { createNoneAdapter, createRuntimeRegistry } from "./runtime.js";
 import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
+import { createTasksService } from "./tasks.js";
+import { createUpdateService } from "./updates.js";
+import { createUserStore } from "./users.js";
 
 const VERSION = "0.1.0";
 
@@ -191,6 +199,58 @@ export function createService({ config, logger, audit, sessions } = {}) {
     logger: resolvedLogger,
     audit: resolvedAudit,
   });
+
+  // Stage 6: the platform services. Each one is created here so that it is part of
+  // the service's context, and each one contributes its own routes with its own
+  // permissions. A service that is not configured contributes nothing.
+  const users = createUserStore({
+    stateDir: resolvedConfig.stateDir,
+    logger: resolvedLogger,
+  });
+  const backups = createBackupService({
+    stateDir: resolvedConfig.stateDir,
+    storage,
+    logger: resolvedLogger,
+  });
+  const repository = createRepositoryService({
+    catalogue,
+    stateDir: resolvedConfig.stateDir,
+    logger: resolvedLogger,
+  });
+  const tasks = createTasksService({
+    stateDir: resolvedConfig.stateDir,
+    apps,
+    backups,
+    repository,
+    roots: resolvedConfig.storageRoots,
+    logger: resolvedLogger,
+  });
+  const remote = createRemoteService({
+    stateDir: resolvedConfig.stateDir,
+    config: resolvedConfig,
+    logger: resolvedLogger,
+  });
+  const devices = createDeviceService({
+    stateDir: resolvedConfig.stateDir,
+    appIdentity,
+    logger: resolvedLogger,
+    audit: resolvedAudit,
+  });
+  const updates = createUpdateService({
+    stateDir: resolvedConfig.stateDir,
+    logger: resolvedLogger,
+    audit: resolvedAudit,
+    recovery: {
+      list: () => backups.list(),
+      restore: (id, options) => backups.restore(id, options),
+    },
+  });
+  const portability = createPortabilityService({
+    apps,
+    config: resolvedConfig,
+    logger: resolvedLogger,
+  });
+
   const routes = createRoutes({
     config: resolvedConfig,
     sessions: resolvedSessions,
@@ -204,6 +264,14 @@ export function createService({ config, logger, audit, sessions } = {}) {
     apps,
     catalogue,
     runtimes,
+    users,
+    backups,
+    repository,
+    tasks,
+    remote,
+    devices,
+    updates,
+    portability,
   });
 
   const server = http.createServer(async (req, res) => {

@@ -6,7 +6,7 @@ rOS is an independent project exploring a personal server platform that gives it
 
 The project is named **rOS**. This repository began as **rOS-WebArcade**; the existing WebArcade desktop is the starting point for the rOS interface, not the definition or limit of the eventual platform.
 
-> **Current state:** experimental browser-based desktop prototype with a first host service. The repository now contains a loopback-only Node.js host service with read-only host information and a storage broker over configured roots, but it does not yet contain a production application runtime, a general host filesystem view, or Docker/Podman integration. The planned platform described below is not fully implemented yet.
+> **Current state:** experimental browser-based desktop prototype with a first host service. The repository now contains a loopback-only Node.js host service with read-only host information, a storage broker over configured roots, an application manager, an opt-in container runtime, and eight platform feature tracks, but it does not yet contain a production application runtime, a general host filesystem view, or an administrative user interface for the Stage 6 features. The planned platform described below is not fully implemented yet.
 
 ## Project principles
 
@@ -60,6 +60,12 @@ The current implementation is a JavaScript browser application with an OS-inspir
   claimed is the boundary it got — the mount sources and the published port set as well as
   the isolation settings. It is off by default and is not yet verified against a
   live Podman daemon.
+- Eight platform feature tracks in the same host service, each with its own permission and
+  its own state file: local users and roles, backups and restore, application repository
+  sources, scheduled tasks with notifications and monitoring, remote-access configuration
+  for a reverse proxy, hardware device policy, digest-pinned update management with
+  recovery points, and import/export of application definitions and platform configuration.
+  These are reachable through the host API only; no browser UI was added for them.
 
 These are prototype features. The current `ros.fs` is an in-memory JavaScript object, `ros.proc` is simulated information, and applications registered through `ros.apps` execute JavaScript callbacks in the same page context. They are not host filesystem, operating-system process, or application-isolation facilities. The host storage broker reaches only the roots the administrator lists; it is not a general view of the host filesystem.
 
@@ -105,6 +111,14 @@ To run the browser-side logic checks, open `http://localhost:8000/tests/run.html
 - [Storage](docs/STORAGE.md) — current `.rdi` workflow and intended host storage broker.
 - [Application model](docs/APP_MODEL.md) — application manifests, permissions, and future runtime adapters.
 - [Containers](docs/CONTAINERS.md) — the Stage 5 container runtime: engine evaluation, the isolation boundary, and what cannot be enforced.
+- [Users and roles](docs/USERS.md) — the Stage 6 multi-user administration track.
+- [Backups](docs/BACKUP.md) — the Stage 6 backup, verification, and restore track.
+- [Repository](docs/REPOSITORY.md) — the Stage 6 application repository source track.
+- [Tasks](docs/TASKS.md) — the Stage 6 scheduled task, notification, and monitoring track.
+- [Remote access](docs/REMOTE.md) — the Stage 6 reverse-proxy and trusted-proxy track.
+- [Devices](docs/DEVICES.md) — the Stage 6 hardware device policy track.
+- [Updates](docs/UPDATES.md) — the Stage 6 update management and recovery track.
+- [Portability](docs/PORTABILITY.md) — the Stage 6 import and export track.
 - [Development guide](docs/DEVELOPMENT.md) — module loading, repository conventions, and manual checks.
 
 ## License

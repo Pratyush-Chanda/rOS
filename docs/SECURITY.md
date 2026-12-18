@@ -339,6 +339,100 @@ Known gaps at the end of Stage 5:
   that. A container that publishes a port on `127.0.0.1` is reachable from the
   host, and a remote deployment would need the Stage 6 remote-access work first.
 
+### Implemented in the Stage 6 platform features
+
+Stage 6 added eight feature tracks. Each one is described in detail in its own
+document — `docs/USERS.md`, `docs/BACKUP.md`, `docs/REPOSITORY.md`,
+`docs/TASKS.md`, `docs/REMOTE.md`, `docs/DEVICES.md`, `docs/UPDATES.md`, and
+`docs/PORTABILITY.md`. This section records the security properties that hold
+across all of them.
+
+- **One permission per track, default deny.** The seven new permissions are part
+  of the fixed vocabulary in `host/policy.js`. A route without a declared
+  permission is unreachable, and a permission that is not granted is refused with
+  a recorded reason.
+- **Ownership is enforced in the service, not only in the route layer.** The
+  user store, the task store, the device policy store, and the update service
+  each check ownership themselves. A route-level check alone would leave the
+  service callable by anything that reaches it.
+- **No track executes caller-supplied code.** A scheduled task names an action
+  from a fixed vocabulary and a target *id*, which the service resolves itself. A
+  body carrying `command`, `cmd`, `script`, `shell`, `args`, `argv`, or `exec` is
+  refused with `command_not_allowed` rather than ignored, so a caller cannot
+  believe a command was scheduled when it was not.
+- **State is private on disk.** Each track keeps its state in its own file under
+  the state directory, written with mode 0600 in a 0700 directory, and written
+  atomically through a temporary file and a rename.
+- **Every retained list is bounded.** History, journal, notification, and task
+  run lists have fixed caps, so a caller cannot grow the service's state without
+  limit.
+- **The service does not write outside its own state directory.** The remote
+  track returns a proxy configuration as text; it never writes a proxy's
+  configuration file and never starts a proxy. The portability track writes only
+  its own import records.
+- **Fetched content is untrusted and validated.** The repository track fetches
+  over HTTPS with credentials omitted, refuses redirects, and checks the
+  content type and length before reading. Every entry is validated against the
+  manifest schema before it is recorded as usable. An import document is
+  validated before it is recorded, and an invalid document is recorded as
+  rejected and never applied.
+- **An import is a two-step operation.** `POST /api/v1/portability/import` records
+  a document and returns an id; nothing takes effect until
+  `POST /api/v1/portability/imports/{id}/apply`. A configuration export carries
+  only an allow-listed set of keys, and the host path of the catalogue directory
+  is not among them.
+- **A password is never returned.** The user store returns a password *age*, not
+  a password or a hash, and a new password is at least twelve characters.
+- **Device paths never come from a request.** The access route names a device by
+  id; the path comes from the inventory and is re-validated at the point of use.
+  A body carrying a `path` is refused outright. A symlinked device is never
+  granted.
+- **A device policy has two layers.** A policy says which subject may do what;
+  a separate decision record says whether the subject's owner has approved it.
+  Pending is explicitly not approval, and a missing decision is pending.
+- **Remote access does not change the binding.** The service still binds to
+  loopback. A reverse proxy is the component that terminates TLS and forwards to
+  `127.0.0.1`, and the desktop must be served from the same host name as the
+  service so that the `SameSite=Strict` session cookie still applies. The
+  forwarded-for header is believed only from a proxy address that the operator
+  has explicitly trusted, and only IPv4 addresses and IPv4 CIDRs are accepted.
+  A wildcard origin is refused.
+- **A trusted proxy entry is not a blanket trust.** Only the exact address or
+  CIDR the operator listed is believed. An entry that does not parse as an IPv4
+  address or an IPv4 CIDR is refused rather than stored.
+- **Updates are digest-pinned and two-step.** A check records what it found; an
+  apply acts on a checked result. An image that is not pinned by digest is
+  refused with `image_not_pinned`. A rollback restores the previous digest.
+  A recovery point id is validated before it is used.
+
+Known gaps at the end of Stage 6:
+
+- **The device policy decides and records; it does not hand out a device.** The
+  module does not open a device file descriptor and give it to an application
+  runtime. That enforcement point is later work, so the device endpoints are a
+  decision record and not yet an enforced access path.
+- **The host service does not scan the host by itself.** The device inventory
+  comes from an injected scanner. Without one, the inventory is empty.
+- **A remote deployment is only as safe as the proxy.** The service checks that
+  TLS is terminated by the proxy, that the public host is set, that the public
+  origin is allowed, that the trusted proxies are configured, and that the
+  service is still on loopback. It does not verify the proxy's own
+  configuration, its certificate, or its cipher policy.
+- **The backup track backs up the configured roots, not the host.** A restore
+  puts files back into the roots it was taken from. It is not a host image
+  backup and not a system restore.
+- **The update track updates application images, not the host.** It does not
+  update the operating system and does not update the host service itself.
+- **The remote track does not start or configure a proxy.** It produces the
+  configuration as text for an operator to install.
+- **The repository track is not a signed distribution channel.** A digest pins
+  content, not provenance: it proves the bytes are the pinned bytes, not that
+  they came from a trustworthy publisher.
+- **The user store does not replace the session model.** A user is a local
+  account record with roles; the identity registry and the application owner
+  still share one browser session, and an application is separated from the host
+  but not from the browser session that installed it.
+
 ## 4. Network exposure
 
 Start with a local-only deployment. Before supporting LAN or Internet access, define:
@@ -351,6 +445,15 @@ Start with a local-only deployment. Before supporting LAN or Internet access, de
 - A safe recovery path if a remote-access configuration locks out the owner.
 
 Never expose an unauthenticated host-control API to the network.
+
+Stage 6 addressed part of this. The remote-access track defines the trusted-proxy
+list, the allowed public origins, the public host name, and the TLS termination
+mode, and it reports whether a proxied deployment is ready. The service still binds
+to loopback only; a reverse proxy in front of it terminates TLS and forwards to
+`127.0.0.1`. The remaining items above — certificate handling, the proxy's own
+configuration, and a recovery path for a configuration that locks out the owner —
+are still the operator's responsibility, and the service does not verify them.
+See `docs/REMOTE.md`.
 
 ## 5. Encryption and `.rdi`
 

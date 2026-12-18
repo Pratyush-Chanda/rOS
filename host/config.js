@@ -34,6 +34,14 @@ export const DEFAULT_CONFIG = Object.freeze({
       },
     },
   },
+  // Stage 6: empty by default; each feature track adds its own keys.
+  backups: {},
+  repository: {},
+  tasks: {},
+  remote: {},
+  devices: {},
+  updates: {},
+  platform: {},
   session: {
     lifetimeSeconds: 3600,
     idleTimeoutSeconds: 900,
@@ -166,6 +174,24 @@ function validateOci(raw) {
   return { enabled, binary, endpoint, limits: { memory, cpu, pids, scratchSize } };
 }
 
+/**
+ * Validate a Stage 6 feature section.
+ *
+ * Each Stage 6 track has its own configuration section. The sections are small and
+ * optional, so the validation is deliberately shallow: the section must be an
+ * object, and the keys that the track itself understands are validated by the
+ * track. A section that is not an object is rejected at startup rather than being
+ * silently ignored.
+ */
+function validateStage6Section(name, raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error(`Configuration value "${name}" must be an object`);
+  }
+  return { ...raw };
+}
+
+const STAGE6_SECTIONS = ["backups", "repository", "tasks", "remote", "devices", "updates", "platform"];
+
 function merge(base, override) {
   const result = { ...base };
   for (const [key, value] of Object.entries(override ?? {})) {
@@ -194,7 +220,8 @@ export function validateConfig(raw) {
   if (merged.host !== "127.0.0.1" && merged.host !== "localhost" && merged.host !== "::1") {
     throw new Error(
       `Configuration value "host" must be a loopback address in this release; received "${merged.host}". ` +
-        "Remote access is not implemented yet (see docs/DEPLOYMENT.md)."
+        "The service is reached remotely through a reverse proxy that terminates TLS on the same " +
+        "host name as the desktop (see docs/REMOTE.md)."
     );
   }
   // Port 0 asks the operating system for an ephemeral port; it is used by the tests.
@@ -234,6 +261,12 @@ export function validateConfig(raw) {
     runtimes: { oci: validateOci(merged.runtimes?.oci) },
     session: { ...merged.session },
     limits: { ...merged.limits },
+    // The Stage 6 sections are validated as objects here. Each track validates its
+    // own keys when it builds its service, so a malformed key is reported by the
+    // track rather than by this file.
+    ...Object.fromEntries(
+      STAGE6_SECTIONS.map((name) => [name, validateStage6Section(name, merged[name])]),
+    ),
   };
 }
 

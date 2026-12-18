@@ -96,6 +96,13 @@ Session details, credential storage, and rotation are specified in
 | `apps.launch` | Start and stop applications |
 | `users.manage` | Manage local users and roles |
 | `system.admin` | Administrative operations that are not covered above |
+| `backups.manage` | Create, verify, restore, and delete backups |
+| `repository.manage` | Manage application repository sources and refresh them |
+| `tasks.manage` | Create, change, run, and delete scheduled tasks |
+| `remote.manage` | Configure the remote-access proxy trust, origins, and TLS |
+| `devices.manage` | Manage hardware device declarations and device policy |
+| `updates.manage` | Check for, apply, and roll back platform updates |
+| `platform.manage` | Import and export platform configuration and application definitions |
 
 - Grants are scoped: per user, per application, per path or storage root, and may be
   read-only. A grant never widens beyond its scope.
@@ -386,6 +393,122 @@ so is a start of a runtime that has nothing to start. The `none` runtime is refu
 with `runtime_not_startable`: an application that carries no code has nothing to
 start, and the service says so rather than pretending.
 
+### 6.6 Stage 6 platform features
+
+Stage 6 added eight independent feature groups. Each one has its own permission, so a
+role can hold the operation it needs without also holding the others.
+
+#### 6.6.1 Users and roles
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/roles` | `users.manage` | 6 | The role vocabulary and what each role means |
+| GET | `/api/v1/users` | `users.manage` | 6 | List the local users |
+| GET | `/api/v1/users/{name}` | `users.manage` | 6 | One user's roles, state, and password age |
+| POST | `/api/v1/users` | `users.manage` | 6 | Create a user with a password and a role list |
+| PUT | `/api/v1/users/{name}/roles` | `users.manage` | 6 | Replace a user's role list |
+| PUT | `/api/v1/users/{name}/disabled` | `users.manage` | 6 | Disable or re-enable a user |
+| PUT | `/api/v1/users/{name}/password` | `users.manage` | 6 | Set a new password for a user |
+| DELETE | `/api/v1/users/{name}` | `users.manage` | 6 | Remove a user |
+
+#### 6.6.2 Backups and restore
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/backups` | `backups.manage` | 6 | List the recorded backups |
+| POST | `/api/v1/backups` | `backups.manage` | 6 | Create a backup of the configured roots |
+| GET | `/api/v1/backups/{id}` | `backups.manage` | 6 | One backup's manifest and contents |
+| POST | `/api/v1/backups/{id}/verify` | `backups.manage` | 6 | Re-check a backup's digests |
+| POST | `/api/v1/backups/{id}/restore` | `backups.manage` | 6 | Restore a backup into its roots |
+| DELETE | `/api/v1/backups/{id}` | `backups.manage` | 6 | Delete a backup |
+
+#### 6.6.3 Application repository
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/repository/sources` | `repository.manage` | 6 | List the configured repository sources |
+| POST | `/api/v1/repository/sources` | `repository.manage` | 6 | Add a source |
+| DELETE | `/api/v1/repository/sources/{id}` | `repository.manage` | 6 | Remove a source |
+| POST | `/api/v1/repository/sources/{id}/refresh` | `repository.manage` | 6 | Fetch a source and record what it offered |
+| GET | `/api/v1/repository/entries` | `apps.read` | 6 | The entries the sources offered |
+| GET | `/api/v1/repository/history` | `repository.manage` | 6 | The refresh history |
+
+#### 6.6.4 Tasks, notifications, and monitoring
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/tasks` | `tasks.manage` | 6 | List the scheduled tasks |
+| POST | `/api/v1/tasks` | `tasks.manage` | 6 | Create a task |
+| GET | `/api/v1/tasks/{id}` | `tasks.manage` | 6 | One task |
+| PATCH | `/api/v1/tasks/{id}` | `tasks.manage` | 6 | Change a task's interval, action, or target |
+| DELETE | `/api/v1/tasks/{id}` | `tasks.manage` | 6 | Delete a task |
+| POST | `/api/v1/tasks/{id}/run` | `tasks.manage` | 6 | Run a task now |
+| GET | `/api/v1/tasks/{id}/history` | `tasks.manage` | 6 | The run history of a task |
+| GET | `/api/v1/notifications` | `host.info.read` | 6 | The caller's notifications |
+| DELETE | `/api/v1/notifications/{id}` | `host.info.read` | 6 | Dismiss a notification |
+| GET | `/api/v1/monitor` | `host.info.read` | 6 | The service monitoring report |
+
+#### 6.6.5 Remote access and reverse proxy
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/remote` | `remote.manage` | 6 | The current remote-access configuration |
+| POST | `/api/v1/remote/trusted-proxies` | `remote.manage` | 6 | Trust a proxy address or IPv4 CIDR |
+| DELETE | `/api/v1/remote/trusted-proxies/{entry}` | `remote.manage` | 6 | Stop trusting a proxy |
+| POST | `/api/v1/remote/origins` | `remote.manage` | 6 | Add an allowed public origin |
+| DELETE | `/api/v1/remote/origins/{origin}` | `remote.manage` | 6 | Remove an allowed public origin |
+| POST | `/api/v1/remote/public-host` | `remote.manage` | 6 | Set the public host name |
+| POST | `/api/v1/remote/tls` | `remote.manage` | 6 | Record the TLS termination mode |
+| GET | `/api/v1/remote/readiness` | `remote.manage` | 6 | The readiness checks for a proxied deployment |
+| GET | `/api/v1/remote/proxy-config` | `remote.manage` | 6 | A proxy configuration as text; it is never written for you |
+
+#### 6.6.6 Devices
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/devices` | `devices.manage` | 6 | The device inventory |
+| POST | `/api/v1/devices` | `devices.manage` | 6 | Declare a device |
+| GET | `/api/v1/devices/policies` | `devices.manage` | 6 | The device policies visible to the caller |
+| POST | `/api/v1/devices/policies` | `devices.manage` | 6 | Create a device policy |
+| POST | `/api/v1/devices/policies/{id}/decision` | `devices.manage` | 6 | Approve, deny, or pend a policy |
+| DELETE | `/api/v1/devices/policies/{id}` | `devices.manage` | 6 | Revoke a policy |
+| POST | `/api/v1/devices/access` | `devices.manage` | 6 | Ask whether a subject may use a device |
+| GET | `/api/v1/devices/history` | `devices.manage` | 6 | The bounded device history |
+
+#### 6.6.7 Updates and recovery
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/updates` | `updates.manage` | 6 | The update state of the managed applications |
+| GET | `/api/v1/updates/journal` | `updates.manage` | 6 | The bounded update journal |
+| POST | `/api/v1/updates/check` | `updates.manage` | 6 | Check for a new digest-pinned image |
+| POST | `/api/v1/updates/apply` | `updates.manage` | 6 | Apply a checked update |
+| POST | `/api/v1/updates/rollback` | `updates.manage` | 6 | Roll back to the previous digest |
+| GET | `/api/v1/updates/recovery` | `updates.manage` | 6 | The available recovery points |
+| POST | `/api/v1/updates/recovery/{id}/restore` | `updates.manage` | 6 | Restore a recovery point |
+
+#### 6.6.8 Import and export
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/portability/export/application/{id}` | `apps.read` | 6 | Export one application definition |
+| GET | `/api/v1/portability/export/applications` | `apps.read` | 6 | Export every application definition |
+| GET | `/api/v1/portability/export/configuration` | `system.admin` | 6 | Export the portable platform configuration |
+| POST | `/api/v1/portability/import` | `platform.manage` | 6 | Submit an import document for review |
+| GET | `/api/v1/portability/imports` | `platform.manage` | 6 | List the pending imports |
+| GET | `/api/v1/portability/imports/{id}` | `platform.manage` | 6 | One pending import |
+| POST | `/api/v1/portability/imports/{id}/apply` | `platform.manage` | 6 | Apply an approved import |
+| DELETE | `/api/v1/portability/imports/{id}` | `platform.manage` | 6 | Discard a pending import |
+
+A task may never carry a command, a script, or an argument list. Such a field is
+refused with `command_not_allowed`; a task names an action and a target id, and the
+service resolves the target itself.
+
+An import is a two-step operation: `POST /api/v1/portability/import` records the
+document and returns an id, and the import only takes effect through
+`POST /api/v1/portability/imports/{id}/apply`. A document that fails validation is
+recorded as rejected and never applied.
+
 ## 7. Data conventions
 
 - JSON property names are `camelCase`.
@@ -418,8 +541,9 @@ start, and the service says so rather than pretending.
 
 The Stage 2 service skeleton, session handling, the read-only host information
 endpoints, the audit event stream, the Stage 3 storage and grant endpoints, the
-Stage 4 application management endpoints, and the Stage 5 container runtime
-endpoints are implemented in `host/` and described above.
+Stage 4 application management endpoints, the Stage 5 container runtime endpoints,
+and the Stage 6 platform feature endpoints are implemented in `host/` and described
+above.
 
 The `none` runtime carries no executable code. A manifest that asks for the
 `web` runtime is refused with `runtime_not_supported`. The `oci` runtime is
@@ -433,7 +557,20 @@ is the installed application list.
 
 The following are also still planned and are not implemented anywhere in the repository:
 
-- remote access to the service (the binding is loopback only),
 - any endpoint that runs a host command, a script, or an application,
 - network grants,
 - quota and usage reporting per root.
+
+Remote access is provided through a reverse proxy rather than by binding the service
+to a public address: the service still binds to loopback only, and the proxy is the
+component that terminates TLS. The endpoints that configure and check that setup are
+in §6.6.5. The service generates proxy configuration *as text*; it never writes a
+proxy's configuration file and never starts a proxy.
+
+The device endpoints in §6.6.6 decide and record access. They do not open a device
+file descriptor and hand it to an application runtime: that enforcement point is
+later work.
+
+The update endpoints in §6.6.7 apply an update to the container image of a managed
+application. They do not update the host operating system, and they do not update the
+host service itself.
