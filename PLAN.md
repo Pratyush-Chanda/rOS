@@ -314,14 +314,82 @@ device permissions, multi-service applications, and a remote catalogue.
 
 **Deferred until Stage 0 is complete and Stages 1–4 have a reviewed security design.**
 
-- [ ] Evaluate rootless Podman and Docker Engine against the rOS runtime contract.
-- [ ] Select an initial backend based on security, distribution support, API stability, and operational cost.
-- [ ] Implement an adapter rather than coupling the UI directly to one container engine.
-- [ ] Translate rOS storage and network grants into narrowly scoped runtime configuration.
-- [ ] Enforce resource limits and safe defaults.
-- [ ] Add image provenance, digest pinning, update and rollback behaviour.
-- [ ] Support Compose-like multi-service applications only after single-app lifecycle and permissions are sound.
-- [ ] Document which permissions cannot be safely or portably enforced by each backend.
+- [x] Evaluate rootless Podman and Docker Engine against the rOS runtime contract. (`docs/CONTAINERS.md` §2 — Podman 5.8.9 and Docker 29.10.1 evaluated on the host, including the prerequisites for a rootless daemon and the observation that the installed Docker daemon was rootful.)
+- [x] Select an initial backend based on security, distribution support, API stability, and operational cost. (`docs/CONTAINERS.md` §2 — rootless Podman is primary, rootless Docker is accepted, rootful Docker is rejected.)
+- [x] Implement an adapter rather than coupling the UI directly to one container engine. (`host/runtime-container.js`; the engine is reached only through the adapter, as an argument vector and never through a shell.)
+- [x] Translate rOS storage and network grants into narrowly scoped runtime configuration. (`host/runtime-container.js` — mounts come from the grant store, not the manifest; each mount field is quoted, because the engine's mount grammar is comma-separated and an unquoted comma inside a path could carry a second `source` field; a path that cannot be expressed safely is refused with `unsupported_mount_path`; an approved inbound port is published on loopback over an internal network and the published set is read back; a revoked grant causes a rebuild on the next start.)
+- [x] Enforce resource limits and safe defaults. (`host/runtime-container.js` — a read-only root, every capability dropped, no-new-privileges, a non-root user, no host namespaces, a bounded process count, memory, and CPU; every setting is read back from the engine and checked, including the mount sources and the published port set, and a container that fails the check is removed.)
+- [x] Add image provenance, digest pinning, update and rollback behaviour. (`host/manifest.js` refuses an unpinned image; `host/apps.js` keeps a bounded history of replaced versions and `POST /api/v1/apps/{id}/rollback` restores the version and the digest that was pinned.)
+- [x] Support Compose-like multi-service applications only after single-app lifecycle and permissions are sound. (Up to eight services, placed in a Podman pod; refused on Docker, which has no pod support. The Podman path is unit-tested but not exercised against a live Podman daemon — see the limitation below.)
+- [x] Document which permissions cannot be safely or portably enforced by each backend. (`docs/CONTAINERS.md` §8 — outbound network and device access are refused at install time rather than approximated; `docs/SECURITY.md` records the same.)
+
+### 5.1 Stage 5 implementation record
+
+**The engine.** The container runtime is off by default and is switched on by
+configuration. `binary` must be `podman` or `docker`; a Docker deployment must
+name its rootless socket, because Docker's default socket belongs to root. The
+adapter refuses to run when the service is uid 0, and refuses an engine that
+does not report itself as rootless.
+
+**The boundary.** The safe defaults are passed to the engine unconditionally,
+and then the engine's own description of the container is read back and
+compared with what was asked for. A mismatch means the container is removed and
+the operation fails with `isolation_not_enforced`. Declaring a boundary is
+cheap; reading it back is what makes the claim true.
+
+**Permissions.** The manifest never grants access. Mounts come from the grant
+store, the same store the Permissions window reviews and revokes. A grant on a
+system root is refused. Outbound network access and device access are refused
+at install time, because the container boundary cannot narrow them; an
+inbound port is published on the loopback interface over a per-application
+internal network.
+
+**Provenance.** An image must be named by digest. The digest the engine
+resolved is recorded and compared at health-check time; a container whose image
+was replaced underneath the service reports `image_digest_mismatch`.
+
+**Rollback.** The manager keeps the whole manifest of each replaced version, so
+that a rollback restores the exact image that was running rather than a tag
+that may have moved. A rollback can itself be rolled back.
+
+**Verification.** `node --test host/test/service.test.js host/test/storage.test.js
+host/test/apps.test.js host/test/apps-security.test.js host/test/container.test.js`
+reports **191 checks, 191 pass, 0 fail** — 142 from Stages 1–4 and 49 from
+Stage 5. The 49 cover the safe defaults as the engine receives them, one
+refusal per isolation setting that does not match, digest pinning, grant
+translation and revocation, the mount read-back (a path the engine would read
+differently, a mount that was not asked for, and a mount whose source is not
+the granted path are each refused), the network rules and the published-port
+read-back, the rootless and non-rootless engine checks, the multi-service
+rules, the manifest and configuration rules, and rollback. The fake engine
+parses mount arguments the way the real engine does, so the argument grammar
+is exercised rather than assumed. `host/test/container-live.test.js` is skipped
+unless the environment names an engine; against the running rootless Docker
+daemon it reports **6 checks, 6 pass, 0 fail**, including the engine's own
+description of the container agreeing with the isolation that was asked for.
+Because the container work touched the application manager and the API, all
+three browser harnesses were re-run before committing: `tests/run.html` reports
+23 of 23 in Chromium, Firefox, and WebKit, the Stage 3 check reports 42 of 42,
+and the Stage 4 check reports 63 of 63.
+
+**Defects found by running the code against a real engine.** The live run is
+what established the engine's actual mount grammar, and it exposed three
+defects that the fake engine had papered over: a comma in a mounted path could
+carry a second `source` field and redirect the mount (the read-back accepted
+it, because it compared only the destination and the access mode); a bare `rw`
+access field is rejected by the engine's grammar, so no read-write grant could
+ever install; and an image-declared `VOLUME` added a writable mount that the
+read-back did not notice. Each was reproduced against the running daemon,
+fixed, and re-verified with the same reproduction. The published port set,
+which had been requested but never checked, is now read back as well. The
+details are in `docs/CONTAINERS.md` §9 and `docs/STATUS.md`.
+
+**Known limitation.** Podman is not installed on the evaluation host and could
+not be installed without a password-bearing `sudo`. The Podman-specific
+behaviour — `keep-id`, pods, and the internal network — is implemented and
+unit-tested against a faithful fake engine, but has not been run against a live
+Podman daemon. This is recorded in `docs/CONTAINERS.md` §9 and
+`docs/STATUS.md` rather than glossed over.
 
 ## Stage 6 — Later platform enhancements
 

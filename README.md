@@ -52,6 +52,14 @@ The current implementation is a JavaScript browser application with an OS-inspir
 - A host storage broker over an explicitly configured list of roots, with per-user and
   per-application grants, a read-only mode, path canonicalisation, symlink refusal, and a
   Permissions window for reviewing and revoking grants.
+- A host application manager over a versioned manifest catalogue, with journalled
+  install, update, removal, and rollback, and permission requests that stay pending until
+  the owner approves them.
+- An opt-in container runtime adapter that drives a rootless OCI engine, applies safe
+  defaults, and then reads the engine's own description back to check that the boundary it
+  claimed is the boundary it got — the mount sources and the published port set as well as
+  the isolation settings. It is off by default and is not yet verified against a
+  live Podman daemon.
 
 These are prototype features. The current `ros.fs` is an in-memory JavaScript object, `ros.proc` is simulated information, and applications registered through `ros.apps` execute JavaScript callbacks in the same page context. They are not host filesystem, operating-system process, or application-isolation facilities. The host storage broker reaches only the roots the administrator lists; it is not a general view of the host filesystem.
 
@@ -96,6 +104,7 @@ To run the browser-side logic checks, open `http://localhost:8000/tests/run.html
 - [Security](docs/SECURITY.md) — present limitations and future security requirements.
 - [Storage](docs/STORAGE.md) — current `.rdi` workflow and intended host storage broker.
 - [Application model](docs/APP_MODEL.md) — application manifests, permissions, and future runtime adapters.
+- [Containers](docs/CONTAINERS.md) — the Stage 5 container runtime: engine evaluation, the isolation boundary, and what cannot be enforced.
 - [Development guide](docs/DEVELOPMENT.md) — module loading, repository conventions, and manual checks.
 
 ## License

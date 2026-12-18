@@ -96,11 +96,44 @@ The runtime the application needs. When omitted, the runtime is `none`.
 | --- | --- | --- |
 | `none` | The application carries no executable code | Yes |
 | `web` | The application is a web document | No — refused, `runtime_not_supported` |
-| `oci` | The application is an OCI image | No — refused, `runtime_not_supported` |
+| `oci` | The application is an OCI image | Yes, when the container runtime is enabled |
 
-`web` and `oci` are understood by the schema so that a manifest can be written for
-them, but the service refuses to install them until a runtime adapter with a real
-isolation boundary exists. See `docs/SECURITY.md`.
+`web` is understood by the schema so that a manifest can be written for it, but
+there is no adapter with an isolation boundary for it, so it is refused.
+
+### The `oci` runtime
+
+An `oci` manifest names an image that runs in a container. The full design is in
+`docs/CONTAINERS.md`.
+
+```json
+{
+  "runtime": {
+    "kind": "oci",
+    "image": "docker.io/library/alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+    "entrypoint": ["sleep", "300"],
+    "env": { "APP_MODE": "server" }
+  }
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `image` | Yes | The image reference, **pinned by digest** |
+| `entrypoint` | No | A string, or an array of arguments, to run instead of the image's own |
+| `env` | No | Environment variables; the key must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$` |
+| `services` | No | Up to eight services for a multi-service application |
+
+**The image must be named by digest.** A reference of the form
+`name@sha256:<64 hex digits>` is required; a tag is refused with
+`image_not_pinned`. A tag can be pointed at different content later, so a tag is
+not an identity that can be pinned. A manifest with no image at all is refused
+with `missing_image`.
+
+Each entry in `services` names a `name` matching `^[a-z0-9][a-z0-9-]{0,31}$`, an
+`image` that is pinned the same way, and optionally its own `entrypoint`. A
+multi-service application needs a Podman pod, so it is refused on Docker with
+`multi_service_unsupported`.
 
 ### `permissions` (optional)
 
@@ -160,6 +193,14 @@ device access with the `none` runtime is refused with
 
 The same rule applies to `resources`: a manifest that asks for resource limits the
 `none` runtime cannot apply is refused with `resource_limits_not_enforceable`.
+
+The container runtime holds a narrower set than it might appear to. It can hold
+storage access and a loopback-bound inbound port. It **cannot** hold an outbound
+network connection or a device, because a container boundary can deny egress or
+allow it, but it cannot allow egress to a set of destinations, and a device node
+cannot be scoped further. A manifest that asks for either is refused with
+`permission_not_enforceable` at install time. The full list is in
+`docs/CONTAINERS.md` §8.
 
 ### `resources` (optional)
 

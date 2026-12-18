@@ -13,6 +13,11 @@
  *                   { boundary: "no-code" | "process" | "container",
  *                     description: "…",
  *                     enforced: true }
+ *   enforces(request)
+ *                 say whether this boundary can actually hold the given
+ *                 permission request. A request the adapter cannot enforce is
+ *                 refused at install time rather than granted and quietly
+ *                 ignored.
  *   create(app)   prepare the application; returns { ok: true } or { ok: false, reason }
  *   start(app)    start it; returns { ok: true } or { ok: false, reason }
  *   stop(app)     stop it; returns { ok: true } or { ok: false, reason }
@@ -25,8 +30,8 @@
  * exactly the claim this project must not make.
  *
  * In Stage 4 the only registered adapter is the `none` adapter, which runs no
- * application code at all. The container adapter is Stage 5 work and is refused until
- * it exists and has been tested.
+ * application code at all. Stage 5 adds the container adapter, which lives in
+ * `host/runtime-container.js`.
  */
 
 /** The runtime kinds a manifest may name. */
@@ -77,6 +82,12 @@ export function validateAdapter(adapter) {
   if (isolation.enforced !== true) {
     return { ok: false, reason: "unenforced_isolation_boundary" };
   }
+  // An adapter has to say what it can actually enforce. Without that, the
+  // manager cannot tell a permission the boundary can hold from one it cannot,
+  // and would have to guess.
+  if (typeof adapter.enforces !== "function") {
+    return { ok: false, reason: "missing_enforceability_contract" };
+  }
   return { ok: true };
 }
 
@@ -95,6 +106,13 @@ export function createNoneAdapter() {
       description:
         "The application carries no executable code. Nothing runs, so there is nothing to isolate.",
       enforced: true,
+    },
+    /**
+     * What this adapter can enforce. It carries metadata and permissions but
+     * runs nothing, so it can hold a storage permission and nothing else.
+     */
+    enforces(request) {
+      return request?.kind === "storage";
     },
     async create(app) {
       return { ok: true, state: "installed" };

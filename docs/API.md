@@ -258,6 +258,7 @@ until the owner decides.
 | GET | `/api/v1/apps/{id}` | `apps.read` | 4 | Detail for one installed application |
 | POST | `/api/v1/apps/{id}/install` | `apps.manage` | 4 | Install an application from the catalogue |
 | POST | `/api/v1/apps/{id}/update` | `apps.manage` | 4 | Update an installed application |
+| POST | `/api/v1/apps/{id}/rollback` | `apps.manage` | 5 | Restore the version that the last update replaced |
 | DELETE | `/api/v1/apps/{id}` | `apps.manage` | 4 | Remove an installed application |
 | POST | `/api/v1/apps/{id}/start` | `apps.launch` | 4 | Start an installed application |
 | POST | `/api/v1/apps/{id}/stop` | `apps.launch` | 4 | Stop an installed application |
@@ -312,6 +313,9 @@ An application record is returned with these fields:
     "installedAt": "2026-12-17T09:00:00.000Z",
     "updatedAt": "2026-12-17T09:00:00.000Z",
     "failureReason": null,
+    "provenance": null,
+    "rollbackAvailable": false,
+    "previousVersion": null,
     "permissions": [
       {
         "key": "storage:user::read-only",
@@ -319,6 +323,10 @@ An application record is returned with these fields:
         "root": "user",
         "path": "",
         "access": "read-only",
+        "port": null,
+        "device": null,
+        "outbound": false,
+        "enforceable": true,
         "decision": "pending",
         "decidedAt": null
       }
@@ -326,6 +334,11 @@ An application record is returned with these fields:
   }
 }
 ```
+
+`provenance` is the image the runtime actually prepared and the digest it
+resolved that image to. It is `null` for a runtime that runs no code.
+`rollbackAvailable` says whether there is a replaced version to go back to, and
+`previousVersion` names it.
 
 `POST /api/v1/apps/{id}/permissions` takes the decisions:
 
@@ -352,9 +365,14 @@ Failure reasons:
 | `already_installed` | 409 | The application is already installed |
 | `already_current` | 409 | The catalogue version is the installed version |
 | `not_newer` | 409 | The catalogue version is older than the installed version |
+| `no_rollback_available` | 409 | There is no replaced version to go back to |
 | `permissions_pending` | 409 | A permission request has not been decided |
 | `runtime_not_supported` | 400 | No runtime adapter with an enforced boundary serves that kind |
 | `runtime_not_startable` | 400 | The runtime has nothing to start (the `none` runtime) |
+| `permission_not_enforceable` | 400 | The runtime's boundary cannot hold the requested permission |
+| `image_not_pinned` | 400 | The manifest names an image by tag rather than by digest |
+| `unsupported_mount_path` | 400 | The granted path cannot be expressed as a safe mount argument |
+| `missing_image` | 400 | The manifest names no image |
 | `unknown_root` | 400 | The manifest names a root the service does not know |
 | `system_root_not_grantable` | 403 | The manifest names a system root |
 | `permission_root_not_owned` | 403 | The manifest names a root the owner does not own |
@@ -399,14 +417,15 @@ start, and the service says so rather than pretending.
 ## 10. Not implemented yet
 
 The Stage 2 service skeleton, session handling, the read-only host information
-endpoints, the audit event stream, the Stage 3 storage and grant endpoints, and the
-Stage 4 application management endpoints are implemented in `host/` and described
-above.
+endpoints, the audit event stream, the Stage 3 storage and grant endpoints, the
+Stage 4 application management endpoints, and the Stage 5 container runtime
+endpoints are implemented in `host/` and described above.
 
-The Stage 4 implementation supports only the `none` runtime, which carries no
-executable code. A manifest that asks for the `web` or `oci` runtime is refused with
-`runtime_not_supported`. The container runtime is Stage 5 work and is refused until
-an adapter with a tested isolation boundary exists.
+The `none` runtime carries no executable code. A manifest that asks for the
+`web` runtime is refused with `runtime_not_supported`. The `oci` runtime is
+served by the container adapter, which is registered only when the
+configuration switches it on; when it is off, an `oci` manifest is refused the
+same way. The container runtime is described in `docs/CONTAINERS.md`.
 
 The application *identity* registry remains separate from the application list. It
 lives at `/api/v1/app-identities` and is what grants are attached to; `/api/v1/apps`

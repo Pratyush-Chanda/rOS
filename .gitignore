@@ -1,0 +1,6 @@
+# Host service runtime state: credentials, grants, audit stream, container records.
+# These are generated per machine and must never be committed.
+/host/state/
+state/
+
+node_modules/

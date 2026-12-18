@@ -162,9 +162,9 @@ decides about.
 - `host/runtime.js` is the runtime adapter contract. The application manager never
   talks to a runtime directly; it talks to an adapter that declares an isolation
   boundary and states that the boundary is enforced. An adapter that does not is
-  refused at registration. The only registered adapter is the `none` adapter, which
-  carries no executable code; the container adapter is Stage 5 work and is refused
-  until it exists and has been tested.
+  refused at registration. The `none` adapter, which carries no executable code,
+  is always registered. The container adapter is registered only when the
+  container runtime is enabled in the configuration.
 - `host/apps.js` is the application manager. It owns the installed applications, their
   state, their permission requests, and the grants behind an approved request.
   Installing an application creates permission requests that are *pending*; nothing is
@@ -179,7 +179,45 @@ decides about.
   actually enforces, and offers the install, start, stop, update, and remove controls
   and the approve and deny controls for permission requests.
 
-The container runtime below is still to be implemented.
+### Implemented container runtime (Stage 5)
+
+- `host/runtime-container.js` is the container adapter. It is the only code that
+  talks to the OCI engine; the browser and the API never do. The engine is
+  invoked as an argument vector with no shell, so a manifest cannot inject a
+  command.
+- The adapter drives a **rootless** engine (Podman preferred, rootless Docker
+  accepted, rootful Docker rejected) and refuses to run when the service is
+  running as root or the engine reports itself as rootful.
+- Safe defaults are applied unconditionally: read-only root filesystem, all
+  capabilities dropped, `no-new-privileges`, a non-root user, a PID limit, a
+  memory limit, a CPU limit, a small noexec tmpfs for scratch space, no host
+  PID or IPC namespace, and no network unless an inbound port was approved.
+- The defaults are then **read back** from the engine's own inspect output and
+  compared against what was requested. A container whose inspected state does
+  not match is removed and the install is refused with
+  `isolation_not_enforced`. The boundary is verified, not assumed. The read-back
+  is a whitelist check: every requested mount must be present with the right
+  access and host source, the container must hold no mount that was not
+  requested, and the published port set must be exactly the approved set, each
+  bound to loopback.
+- Storage grants become bind mounts under `/mnt/ros/<root>`; system roots are
+  refused as not mountable. Each mount field is quoted, because the engine's
+  mount grammar is comma-separated and an unquoted comma inside a path could
+  carry a second `source` field; a path that cannot be expressed safely is
+  refused with `unsupported_mount_path`. Approved inbound ports are published
+  on the loopback interface over an internal (no outbound) network. Outbound
+  network and device access are refused as not enforceable.
+- Images must be pinned by digest (`name@sha256:...`). The resolved digest is
+  recorded with the installation, is checked on every health check, and is
+  restored by a rollback.
+- Multi-service applications are supported through a Podman pod. Docker is
+  refused for multi-service applications because it has no equivalent
+  construct.
+- The adapter records what it created in a state file so that a failed install
+  can be cleaned up and an interrupted operation can be replayed.
+
+See `docs/CONTAINERS.md` for the engine evaluation, the exact boundary, the
+permission translation, and what cannot be enforced.
 
 ### Intended services
 
@@ -222,9 +260,9 @@ The application manager will own app metadata, installation state, permissions, 
 
 ## 5. Application runtime direction
 
-The runtime is intentionally deferred. The project should first complete and stabilise the current browser baseline. Only after that gate and the host-service/security design should an OCI backend be selected.
+The container runtime is implemented and is off by default. It is enabled only by an explicit configuration change, and only against a rootless engine.
 
-Rootless Podman and Docker Engine are candidates for later adapters. The platform should define an rOS-level application contract so that UI and permission logic are not hard-wired to one engine.
+Rootless Podman is the preferred backend and rootless Docker is accepted. The engine choice is configuration, not code: the adapter takes the engine binary and endpoint as configuration, and the rOS-level application contract (`host/runtime.js`) keeps UI and permission logic independent of either engine. See `docs/CONTAINERS.md`.
 
 ## 6. Trust boundaries
 

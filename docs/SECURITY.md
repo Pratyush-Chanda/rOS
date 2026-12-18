@@ -207,9 +207,14 @@ Known gaps at the end of Stage 3:
 - Only a runtime with a **declared and enforced** isolation boundary may be
   registered. An adapter that does not state a boundary, or that states one that is
   not enforced, is refused at registration and never becomes reachable through a
-  manifest. The only registered adapter in this release is the `none` adapter, which
-  carries no executable code; a manifest that asks for the `web` or `oci` runtime is
-  refused with `runtime_not_supported`.
+  manifest. The `none` adapter runs no executable code; a manifest that asks for the
+  `web` runtime is refused with `runtime_not_supported`. The `oci` runtime is served
+  by the container adapter, which is registered only when the configuration switches
+  it on.
+- An adapter must also declare what its boundary can actually hold. The manager asks
+  `adapter.enforces(request)` for each permission request, and a request the boundary
+  cannot hold is refused at install time with `permission_not_enforceable` rather
+  than granted and quietly ignored.
 - Install, update, and removal are journalled and every step is idempotent, so an
   interrupted operation is replayed at startup and ends in the same place as one
   that was never interrupted. A removal that was interrupted revokes the grants
@@ -220,20 +225,119 @@ Known gaps at the end of Stage 3:
 
 Known gaps at the end of Stage 4:
 
-- There is still no runtime that executes an application. The `none` adapter is a
-  real adapter — an installed application is a catalogue entry, a registered
-  identity, and a set of permission requests — but it runs no code, so the isolation
-  boundary it declares is "no code runs". The container runtime is Stage 5 work and
-  is refused until an adapter with a tested boundary exists.
-- The application identity and its owner still share one browser session. The
-  identity header narrows an application's access; it does not separate the
-  application from the owner. That separation needs the Stage 5 runtime.
 - Manifests are not signed and the catalogue is a local directory the operator
   controls. A publisher name in a manifest proves nothing about where the manifest
   came from. Signing and a network catalogue are later work.
 - The permission review window and the applications window are clients of the same
   API. They can request an approval or a revocation, but the service is what
   enforces it; a window is not a security boundary.
+
+### Implemented in the Stage 5 container runtime
+
+The full evaluation, the choice of backend, and the reasoning are in
+`docs/CONTAINERS.md`. This section records the security properties.
+
+- The container runtime is **off by default** and is switched on only by
+  configuration. A service that has not been configured cannot reach a container
+  engine at all. The engine is named explicitly (`podman` or `docker`), and a
+  Docker deployment must name its **rootless** socket, because Docker's default
+  socket belongs to root.
+- The service must not be root. The adapter refuses to create or start anything
+  when the effective user id is 0, with `refusing_root_privilege`. A rootful
+  service would defeat the whole boundary.
+- The engine must be the rootless one. The adapter asks the engine what it is
+  before it creates anything and refuses with `engine_not_rootless` unless the
+  answer says rootless. A rootful daemon socket is equivalent to root on the
+  host, so this is a boundary condition and not a preference.
+- The engine is reached as an argument vector, never through a shell, so nothing
+  in a manifest or a grant can become a command.
+- **The isolation is applied and then verified.** The safe defaults — a
+  read-only root filesystem, every capability dropped, `no-new-privileges`, a
+  non-root user, no host namespaces, a disabled network, a bounded process
+  count, memory, and CPU — are passed to the engine unconditionally, and then the
+  engine's own description of the container is read back and compared with what
+  was asked for. A container that does not match is removed and the operation
+  fails with `isolation_not_enforced`. Declaring a boundary is cheap; reading it
+  back is what makes the claim true.
+- **The manifest never grants access.** Mounts come from the Stage 3 grant store
+  — the same store the Permissions window reviews and revokes — not from the
+  manifest. A grant on a `system` root is refused outright, and the mount's host
+  path is resolved through the storage broker, so a symlink escape is refused
+  before it can happen.
+- **Mount arguments are quoted, and unrepresentable paths are refused.** The
+  engine's mount grammar is comma-separated `key=value` fields with the last
+  value of a repeated key winning, so a path containing a comma could carry a
+  different `source` than the one that was authorised. This was reproduced
+  against a live engine: a host path containing `,source=/etc` mounted the
+  host's `/etc` instead of the granted directory. Every field is now quoted,
+  and a path that cannot be expressed safely — one containing a double quote, a
+  comma, or a control character — is refused with `unsupported_mount_path`
+  rather than passed to the engine in a form the engine would read differently.
+  The read-back additionally compares the mount source the engine reports
+  against the host path the grant resolved to, so a mis-parsed argument cannot
+  pass as authorised.
+- **The read-back is a whitelist check.** It verifies that every requested
+  mount is present with the right access and the right host source, that the
+  container holds no mount the adapter did not ask for — an image that declares
+  a `VOLUME` produces one of these — and that the published port set is exactly
+  the approved set with every binding on loopback. Checking only that what was
+  requested is *present* would accept a container that also holds something it
+  was never given.
+- **A revoked grant takes effect.** The grants are read again when the
+  application starts. If the mount set changed since the container was prepared,
+  the container is removed and rebuilt rather than started with access it no
+  longer has.
+- **Network access is narrow or refused.** An approved inbound port is published
+  on the loopback interface only, over a per-application network that the engine
+  reports as internal, so the container has no route off the host. The
+  published set is verified after the fact rather than assumed: a port that was
+  not published, a port that was never approved, and a binding on an address
+  other than loopback are each refused. **Outbound
+  network access and device access are refused at install time**, because the
+  container boundary cannot narrow them: it can deny egress or allow it, but it
+  cannot allow egress to a set of destinations, and a device node cannot be
+  scoped further. These are refused rather than approximated. The full list of
+  permissions that cannot be enforced is in `docs/CONTAINERS.md` §8.
+- **An image must be pinned by digest.** A manifest that names an image by tag
+  is refused with `image_not_pinned`. The digest the engine resolved is recorded
+  and compared at health-check time; a container whose image was replaced
+  underneath the service reports `image_digest_mismatch` rather than healthy.
+- **Rollback restores the pinned image, not a tag.** The manager keeps the whole
+  manifest of each replaced version, so restoring it restores the exact image
+  that was running.
+- A container that fails its isolation check is removed before the operation
+  returns, so a container that was not safe never runs. The container state file
+  is written atomically with mode `0600`.
+
+Known gaps at the end of Stage 5:
+
+- **Podman was not verified against a live daemon.** Podman 5.8.9 is available
+  in the Nobara 44 repositories but is not installed on the verification host,
+  and it could not be installed without a password-bearing `sudo`. The
+  Podman-specific behaviour — `keep-id`, pods for a multi-service application,
+  and the internal network — is implemented and unit-tested against a faithful
+  fake engine, but has not been run against a real Podman daemon. The Docker
+  path was verified against a live rootless daemon.
+- **The multi-service path is Podman-only.** Docker has no pod support, so a
+  multi-service application on Docker is refused with
+  `multi_service_unsupported` rather than given a weaker boundary.
+- The container runtime does not manage the engine. It never starts, stops, or
+  reconfigures a container engine; if the engine is not running, the runtime
+  reports `engine_unavailable`. An operator who starts a rootful engine and
+  points the service at it is refused by the rootless check, but the operator
+  remains responsible for which engine is running.
+- The application identity and its owner still share one browser session. The
+  identity header narrows an application's access; it does not separate the
+  application from the owner. A container is separated from the host, not from
+  the browser session that installed it.
+- There is no signing of images and no signature verification of manifests. A
+  digest pins *content*, not *provenance*: it proves that the bytes are the
+  bytes that were pinned, not that they came from a trustworthy publisher.
+- Outbound network access, device access, GPU passthrough, and any host
+  namespace remain unenforceable and are refused.
+- The service binds to loopback only and the container runtime does not change
+  that. A container that publishes a port on `127.0.0.1` is reachable from the
+  host, and a remote deployment would need the Stage 6 remote-access work first.
 
 ## 4. Network exposure
 

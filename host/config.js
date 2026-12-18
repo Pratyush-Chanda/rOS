@@ -18,6 +18,22 @@ export const DEFAULT_CONFIG = Object.freeze({
   stateDir: "state",
   storageRoots: [],
   catalogueDir: null,
+  runtimes: {
+    // The container runtime is off by default. It is enabled explicitly, with
+    // the engine named, because an unconfigured service must not be able to
+    // reach a container engine at all.
+    oci: {
+      enabled: false,
+      binary: "podman",
+      endpoint: null,
+      limits: {
+        memory: "256M",
+        cpu: 1,
+        pids: 128,
+        scratchSize: "64m",
+      },
+    },
+  },
   session: {
     lifetimeSeconds: 3600,
     idleTimeoutSeconds: 900,
@@ -101,6 +117,55 @@ function validateRoots(roots) {
   });
 }
 
+const OCI_BINARIES = ["podman", "docker"];
+
+/**
+ * Validate the container runtime configuration.
+ *
+ * The runtime is off unless it is switched on, and when it is switched on the
+ * engine has to be named. Docker's default endpoint is the system socket, which
+ * belongs to root, so a Docker deployment has to say which socket it means.
+ */
+function validateOci(raw) {
+  if (!isPlainObject(raw)) {
+    throw new Error('Configuration value "runtimes.oci" must be an object');
+  }
+  if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+    throw new Error('Configuration value "runtimes.oci.enabled" must be a boolean');
+  }
+  const enabled = raw.enabled === true;
+  const binary = typeof raw.binary === "string" && raw.binary ? raw.binary : "podman";
+  if (!OCI_BINARIES.includes(binary)) {
+    throw new Error(`Configuration value "runtimes.oci.binary" must be one of: ${OCI_BINARIES.join(", ")}`);
+  }
+  if (raw.endpoint !== undefined && raw.endpoint !== null && typeof raw.endpoint !== "string") {
+    throw new Error('Configuration value "runtimes.oci.endpoint" must be a string or null');
+  }
+  const endpoint = typeof raw.endpoint === "string" && raw.endpoint ? raw.endpoint : null;
+  if (enabled && binary === "docker" && endpoint === null) {
+    throw new Error(
+      'Configuration value "runtimes.oci.endpoint" is required for Docker. The default Docker socket ' +
+        "belongs to root; point this at the rootless socket instead.",
+    );
+  }
+  const limits = isPlainObject(raw.limits) ? raw.limits : {};
+  const memory = limits.memory ?? "256M";
+  if (typeof memory !== "string" || !/^\d+(?:[KMG])?$/.test(memory)) {
+    throw new Error('Configuration value "runtimes.oci.limits.memory" must be a size such as "256M"');
+  }
+  const cpu = limits.cpu ?? 1;
+  if (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu <= 0 || cpu > 64) {
+    throw new Error('Configuration value "runtimes.oci.limits.cpu" must be a number between 0 and 64');
+  }
+  const pids = limits.pids ?? 128;
+  requireInteger(pids, "runtimes.oci.limits.pids", { min: 1, max: 100000 });
+  const scratchSize = limits.scratchSize ?? "64m";
+  if (typeof scratchSize !== "string" || !/^\d+[kmg]?$/.test(scratchSize)) {
+    throw new Error('Configuration value "runtimes.oci.limits.scratchSize" must be a size such as "64m"');
+  }
+  return { enabled, binary, endpoint, limits: { memory, cpu, pids, scratchSize } };
+}
+
 function merge(base, override) {
   const result = { ...base };
   for (const [key, value] of Object.entries(override ?? {})) {
@@ -166,6 +231,7 @@ export function validateConfig(raw) {
     stateDir: path.resolve(merged.stateDir),
     storageRoots: validateRoots(merged.storageRoots),
     catalogueDir: merged.catalogueDir ? path.resolve(merged.catalogueDir) : null,
+    runtimes: { oci: validateOci(merged.runtimes?.oci) },
     session: { ...merged.session },
     limits: { ...merged.limits },
   };

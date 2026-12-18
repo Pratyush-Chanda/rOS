@@ -142,6 +142,19 @@ a configuration error rather than ignored.
     }
   ],
   "catalogueDir": "/srv/rosd/catalogue",
+  "runtimes": {
+    "oci": {
+      "enabled": false,
+      "binary": "podman",
+      "endpoint": null,
+      "limits": {
+        "memory": "256M",
+        "cpu": 1,
+        "pids": 128,
+        "scratchSize": "64m"
+      }
+    }
+  },
   "session": {
     "lifetimeSeconds": 3600,
     "idleTimeoutSeconds": 900,
@@ -173,6 +186,26 @@ a configuration error rather than ignored.
 | `limits.maxRequestBytes` | Maximum accepted request body size in bytes. |
 | `limits.maxResponseBytes` | Maximum response size in bytes; a larger response is refused rather than truncated. |
 | `limits.ratePerMinute` | Requests permitted per session per minute before the service answers `rate_limited`. |
+| `runtimes.oci.enabled` | Whether the container adapter is registered. It is `false` by default; the container runtime is entirely opt-in. |
+| `runtimes.oci.binary` | The engine binary to invoke: `podman` (preferred) or `docker`. |
+| `runtimes.oci.endpoint` | The engine endpoint (e.g. a socket path). Required when the binary is `docker` — the default Docker socket belongs to root, and the adapter refuses a rootful engine. |
+| `runtimes.oci.limits` | The resource defaults applied to every container: `memory` (e.g. `256M`), `cpu`, `pids`, and `scratchSize` for the noexec tmpfs. |
+
+### Container runtime (Stage 5)
+
+The container runtime is off by default. To enable it:
+
+1. Install rootless Podman (preferred) or configure a rootless Docker daemon on
+   a user-owned socket.
+2. Set `runtimes.oci.enabled` to `true` in the configuration file.
+3. Restart the service. It logs `Container runtime enabled` and refuses to
+   start with a configured container runtime if the engine is rootful or the
+   service itself runs as root.
+
+The service does not manage the engine. It is the operator's responsibility
+to run a rootless engine as an unprivileged user; see
+[CONTAINERS.md](CONTAINERS.md) for the evaluation and the setup that was
+verified, and [SECURITY.md](SECURITY.md) for the remaining gaps.
 
 ### Secrets
 

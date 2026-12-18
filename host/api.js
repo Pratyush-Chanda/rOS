@@ -79,6 +79,14 @@ const APP_ERRORS = {
   no_decisions: [400, "invalid_input"],
   invalid_decision: [400, "invalid_input"],
   grant_failed: [400, "invalid_input"],
+  no_rollback_available: [409, "conflict"],
+  permission_not_enforceable: [400, "invalid_input"],
+  image_not_pinned: [400, "invalid_input"],
+  missing_image: [400, "invalid_input"],
+  isolation_not_enforced: [500, "internal_error"],
+  engine_not_rootless: [500, "internal_error"],
+  refusing_root_privilege: [500, "internal_error"],
+  unsupported_mount_path: [400, "invalid_input"],
 };
 
 function appError(reason, detail) {
@@ -108,12 +116,21 @@ function appView(app) {
     installedAt: app.installedAt ?? null,
     updatedAt: app.updatedAt ?? null,
     failureReason: app.failureReason ?? null,
+    provenance: app.provenance ?? null,
+    rollbackAvailable: Array.isArray(app.history) && app.history.length > 0,
+    previousVersion: Array.isArray(app.history) && app.history.length > 0
+      ? app.history[app.history.length - 1].version
+      : null,
     permissions: (app.permissions ?? []).map((request) => ({
       key: request.key,
       kind: request.kind,
-      root: request.root,
+      root: request.root ?? null,
       path: request.path ?? "",
       access: request.access,
+      port: request.port ?? null,
+      device: request.device ?? null,
+      outbound: request.outbound ?? false,
+      enforceable: request.enforceable !== false,
       decision: request.decision,
       decidedAt: request.decidedAt ?? null,
     })),
@@ -737,6 +754,21 @@ export function createRoutes(ctx) {
       permission: "apps.manage",
       handler: async ({ session, params }) => {
         const result = await apps.update({
+          id: params.id,
+          owner: session.user,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/rollback`,
+      permission: "apps.manage",
+      handler: async ({ session, params }) => {
+        const result = await apps.rollback({
           id: params.id,
           owner: session.user,
           actor: session.user,

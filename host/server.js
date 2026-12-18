@@ -32,6 +32,7 @@ import { createGrantStore } from "./grants.js";
 import { createLogger } from "./log.js";
 import { createRateLimiter, evaluatePermission, SAFE_METHODS } from "./policy.js";
 import { createNoneAdapter, createRuntimeRegistry } from "./runtime.js";
+import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
 
 const VERSION = "0.1.0";
@@ -149,13 +150,35 @@ export function createService({ config, logger, audit, sessions } = {}) {
   });
   // Stage 4: the catalogue, the runtime registry, and the application manager.
   // The only registered runtime is the "none" adapter, which runs no application
-  // code. The container adapter is Stage 5 work and is refused until it exists.
+  // code.
   const catalogue = createCatalogue({
     directory: resolvedConfig.catalogueDir,
     logger: resolvedLogger,
   });
+  // Stage 5: the container runtime. It is registered only when the configuration
+  // switches it on, because an unconfigured service must not be able to reach a
+  // container engine at all.
+  const adapters = [createNoneAdapter()];
+  const ociConfig = resolvedConfig.runtimes?.oci;
+  if (ociConfig?.enabled) {
+    const container = createContainerAdapter({
+      binary: ociConfig.binary,
+      endpoint: ociConfig.endpoint,
+      storage,
+      grants,
+      roots: resolvedConfig.storageRoots,
+      stateDir: resolvedConfig.stateDir,
+      limits: ociConfig.limits,
+      logger: resolvedLogger,
+    });
+    adapters.push(container);
+    resolvedLogger.info("Container runtime enabled", {
+      binary: ociConfig.binary,
+      endpoint: ociConfig.endpoint,
+    });
+  }
   const runtimes = createRuntimeRegistry({
-    adapters: [createNoneAdapter()],
+    adapters,
     logger: resolvedLogger,
   });
   const apps = createAppManager({

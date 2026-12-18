@@ -23,6 +23,12 @@ export const STORAGE_ACCESS = Object.freeze(["read-only", "read-write"]);
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
+/**
+ * A container image has to be named by digest. A tag can be pointed at
+ * different content later, so a tag is not an identity that can be pinned.
+ */
+const PINNED_IMAGE = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*(?::[a-zA-Z0-9._-]+)?@sha256:[a-f0-9]{64}$/;
+
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -119,9 +125,76 @@ function validateRuntime(runtime) {
   if (typeof runtime.entrypoint === "string" && runtime.entrypoint) {
     value.entrypoint = runtime.entrypoint.slice(0, 2000);
   }
+  if (Array.isArray(runtime.entrypoint)) {
+    if (!runtime.entrypoint.every((part) => typeof part === "string" && part.length <= 500)) {
+      return { ok: false, reason: "invalid_runtime" };
+    }
+    value.entrypoint = runtime.entrypoint.map((part) => part.slice(0, 500));
+  }
   if (runtime.isolation !== undefined && typeof runtime.isolation !== "string") {
     return { ok: false, reason: "invalid_runtime" };
   }
+
+  // A container runtime runs an image. The image has to be named by digest:
+  // a tag is a name that can be pointed at different content later, so a tag
+  // is not an identity and cannot be pinned.
+  if (kind === "oci") {
+    if (typeof runtime.image !== "string" || !runtime.image) {
+      return { ok: false, reason: "missing_image" };
+    }
+    if (!PINNED_IMAGE.test(runtime.image)) {
+      return { ok: false, reason: "image_not_pinned", detail: runtime.image.slice(0, 200) };
+    }
+    value.image = runtime.image;
+
+    if (runtime.env !== undefined) {
+      if (!isPlainObject(runtime.env)) return { ok: false, reason: "invalid_runtime" };
+      const env = {};
+      for (const [key, entry] of Object.entries(runtime.env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(key)) {
+          return { ok: false, reason: "invalid_runtime", detail: key.slice(0, 64) };
+        }
+        if (typeof entry !== "string") return { ok: false, reason: "invalid_runtime" };
+        env[key] = entry.slice(0, 2000);
+      }
+      value.env = env;
+    }
+
+    // A multi-service application is several containers in one pod. Every
+    // service image is pinned the same way.
+    if (runtime.services !== undefined) {
+      if (!Array.isArray(runtime.services) || runtime.services.length === 0) {
+        return { ok: false, reason: "invalid_runtime" };
+      }
+      if (runtime.services.length > 8) {
+        return { ok: false, reason: "too_many_services", detail: String(runtime.services.length) };
+      }
+      const services = [];
+      for (const service of runtime.services) {
+        if (!isPlainObject(service)) return { ok: false, reason: "invalid_runtime" };
+        if (typeof service.name !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(service.name)) {
+          return { ok: false, reason: "invalid_service_name" };
+        }
+        if (services.some((entry) => entry.name === service.name)) {
+          return { ok: false, reason: "invalid_service_name", detail: service.name };
+        }
+        const image = service.image ?? runtime.image;
+        if (typeof image !== "string" || !PINNED_IMAGE.test(image)) {
+          return { ok: false, reason: "image_not_pinned", detail: String(image).slice(0, 200) };
+        }
+        const entry = { name: service.name, image };
+        if (Array.isArray(service.entrypoint)) {
+          if (!service.entrypoint.every((part) => typeof part === "string" && part.length <= 500)) {
+            return { ok: false, reason: "invalid_runtime" };
+          }
+          entry.entrypoint = service.entrypoint.map((part) => part.slice(0, 500));
+        }
+        services.push(entry);
+      }
+      value.services = services;
+    }
+  }
+
   return { ok: true, value };
 }
 
@@ -251,6 +324,10 @@ function validateResources(resources, runtime) {
 /**
  * The permission requests of a manifest, as a flat list.
  * Each request has a stable key so that a decision can be matched to it later.
+ *
+ * The access level is part of a storage key, because widening a storage request
+ * has to produce a new request rather than inherit the old decision. A network
+ * or device request has no levels, so its key is the request itself.
  */
 export function permissionRequests(manifest) {
   const requests = [];
@@ -262,6 +339,35 @@ export function permissionRequests(manifest) {
       path: entry.path ?? "",
       access: entry.access,
       enforceable: true,
+    });
+  }
+  const network = manifest?.permissions?.network ?? {};
+  if (network.outbound === true) {
+    requests.push({
+      key: "network:outbound",
+      kind: "network",
+      access: "outbound",
+      outbound: true,
+      enforceable: false,
+    });
+  }
+  for (const port of network.inboundPorts ?? []) {
+    requests.push({
+      key: `network:inbound:${port}`,
+      kind: "network",
+      access: "inbound",
+      port,
+      outbound: false,
+      enforceable: true,
+    });
+  }
+  for (const device of manifest?.permissions?.devices ?? []) {
+    requests.push({
+      key: `devices:${device}`,
+      kind: "devices",
+      access: "device",
+      device,
+      enforceable: false,
     });
   }
   return requests;

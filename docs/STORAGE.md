@@ -228,6 +228,46 @@ A request that names a `system` root, a root the owner does not own, an unknown 
 or asks for write access to a read-only root is refused at install time. See
 `docs/MANIFEST.md` for the full list of reasons.
 
+### 3.5 Grants as container mounts (Stage 5)
+
+When the container runtime is enabled, an application's storage grants are
+translated into bind mounts. The translation happens in the container adapter,
+which reads the grant store directly and never asks the manifest for a path.
+
+| Grant | Mount |
+| --- | --- |
+| `read-only` | `--mount "type=bind","source=<root>/<path>","target=/mnt/ros/<root>/<path>","ro"` |
+| `read-write` | the same mount with the access field omitted, which is the engine's read-write default |
+
+- The host path is resolved through the storage broker, so the grant's own
+  canonicalisation rules apply. A path that cannot be resolved safely is
+  refused rather than mounted.
+- A `system` root is refused (`system_root_not_mountable`): the platform does
+  not hand system files to an application.
+- The mount set is re-read on every start. If a grant was revoked since the
+  container was created, the container is removed and recreated with the new
+  mount set, so a revoked grant takes effect before the application runs
+  again.
+- **Each field of each mount argument is quoted.** The engine's mount grammar
+  is comma-separated `key=value` fields with the last value of a repeated key
+  winning, so an unquoted comma inside a path would be read as a separator and
+  could carry a second `source` field. This was reproduced against a live
+  engine: a host path containing `,source=/etc` mounted the host's `/etc`
+  instead of the granted directory. A path that cannot be represented
+  unambiguously — one containing a double quote, a comma, or a control
+  character — is refused with `unsupported_mount_path`. Storage canonicalisation
+  permits such characters in a path segment, so the refusal is a runtime
+  decision.
+- The adapter reads the engine's inspect output back and checks that every
+  requested mount is present with the requested access mode **and the requested
+  host source**, and that the container has no mount that was not requested — an
+  image that declares a `VOLUME` produces one of these. A mount that is
+  missing, that is read-write when it should be read-only, that is bound to a
+  different host path, or that was never asked for, fails the isolation check
+  and the container is removed.
+- Nothing else is mounted: the container root filesystem is read-only, and the
+  only writable location is a small `noexec` tmpfs for scratch space.
+
 ## 4. Path safety
 
 The host service must not authorise a path by checking a string prefix alone. It must safely resolve the requested path beneath an approved root and prevent traversal or symlink escape. The implementation should account for race conditions between checking and opening files.

@@ -192,8 +192,52 @@ Applications window offers the install, start, stop, update, and remove controls
 the approve and deny controls.
 
 The only runtime the service can install is `none`, which carries no executable code.
-A manifest that asks for the `web` or `oci` runtime is refused with
-`runtime_not_supported`. See [MANIFEST.md](MANIFEST.md) for the schema.
+A manifest that asks for the `web` runtime is refused with `runtime_not_supported`.
+The `oci` runtime is available when the container runtime is enabled; see
+[CONTAINERS.md](CONTAINERS.md). See [MANIFEST.md](MANIFEST.md) for the schema.
+
+### 4.4 Container runtime
+
+The container adapter is off by default and is enabled by configuration:
+
+```json
+{
+  "runtimes": {
+    "oci": {
+      "enabled": true,
+      "binary": "podman",
+      "endpoint": null,
+      "limits": { "memory": "256M", "cpu": 1, "pids": 128, "scratchSize": "64m" }
+    }
+  }
+}
+```
+
+The engine must be rootless and must not be the root Docker socket. The adapter
+refuses to run when the service is running as root or the engine reports itself
+as rootful.
+
+The unit tests cover the adapter against a fake engine that records the exact
+argument vector and answers `inspect` from what it was told, so the
+read-back verification is exercised honestly:
+
+```sh
+cd host && node --test test/*.test.js
+```
+
+An opt-in integration test runs against a real rootless engine. It is skipped
+unless the environment names the engine and a pinned image:
+
+```sh
+cd host && ROS_CONTAINER_ENGINE=docker \
+  ROS_CONTAINER_IMAGE=alpine@sha256:<digest> \
+  DOCKER_HOST=unix:///run/user/1000/docker-rootless.sock \
+  node --test test/container-live.test.js
+```
+
+The live test creates a container, reads the engine's own inspect output back,
+starts it, checks it is healthy, and removes it. It leaves nothing behind
+except the pulled image.
 
 ## 5. Browser logic checks
 

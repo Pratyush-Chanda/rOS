@@ -110,7 +110,15 @@ export function createAppManager({
    * Returns { ok: true } or { ok: false, reason, detail }.
    */
   function checkRequests(manifest, owner) {
+    const adapter = runtimes.adapter(manifest.runtime?.kind ?? "none");
     for (const request of permissionRequests(manifest)) {
+      // A request the runtime cannot enforce is refused rather than granted.
+      // The runtime knows what its boundary can actually hold, so the manager
+      // asks it instead of assuming.
+      if (adapter && typeof adapter.enforces === "function" && !adapter.enforces(request)) {
+        return { ok: false, reason: "permission_not_enforceable", detail: request.kind };
+      }
+      if (request.kind !== "storage") continue;
       const root = rootById.get(request.root);
       if (!root) return { ok: false, reason: "unknown_root", detail: request.root };
       if (root.kind === "system") {
@@ -142,7 +150,10 @@ export function createAppManager({
     const previous = new Map((existing ?? []).map((request) => [request.key, request]));
     const merged = [];
     for (const request of permissionRequests(manifest)) {
-      const key = `${request.key}:${request.access}`;
+      // A storage request carries its access level in the key, so widening it
+      // produces a new request. A network or device request has no levels, so
+      // its key is the request itself.
+      const key = request.kind === "storage" ? `${request.key}:${request.access}` : request.key;
       const kept = previous.get(key);
       if (kept) {
         merged.push({ ...kept, key });
@@ -155,6 +166,9 @@ export function createAppManager({
         root: request.root,
         path: request.path,
         access: request.access,
+        port: request.port,
+        device: request.device,
+        outbound: request.outbound,
         enforceable: request.enforceable,
         decision: "pending",
         decidedAt: null,
@@ -165,6 +179,31 @@ export function createAppManager({
     // A request that is no longer in the manifest must lose its grant.
     const dropped = [...previous.values()];
     return { merged, dropped };
+  }
+
+  /**
+   * Keep the version that is being replaced, so that it can be restored.
+   *
+   * The entry carries the whole manifest, because the catalogue holds only the
+   * newest manifest for an application. The image inside the manifest is pinned
+   * by digest, so restoring the manifest restores the exact image that was
+   * running — not merely the same tag.
+   *
+   * The history is bounded. A long-lived installation does not accumulate an
+   * unbounded list of manifests in the state file.
+   */
+  const HISTORY_LIMIT = 10;
+
+  function pushHistory(stored) {
+    const history = Array.isArray(stored.history) ? stored.history : [];
+    history.push({
+      version: stored.version,
+      manifest: stored.manifest,
+      provenance: stored.provenance ?? null,
+      replacedAt: now().toISOString(),
+    });
+    while (history.length > HISTORY_LIMIT) history.shift();
+    stored.history = history;
   }
 
   function actionsFor(access) {
@@ -237,6 +276,8 @@ export function createAppManager({
       installedAt: timestamp,
       updatedAt: timestamp,
       permissions: [],
+      provenance: null,
+      history: [],
       failureReason: null,
       journal: { operation: "install", startedAt: timestamp },
     };
@@ -294,12 +335,83 @@ export function createAppManager({
     stored.failureReason = null;
     stored.journal = null;
     stored.updatedAt = now().toISOString();
+    // The runtime reports which image it actually prepared, and the digest it
+    // resolved that image to. Recording it is what makes a later rollback and a
+    // later integrity check meaningful.
+    if (created.image) {
+      stored.provenance = { image: created.image, digest: created.digest ?? null };
+    }
     save(state);
     return { ok: true, app: stored };
   }
 
   /**
+   * Roll an application back to the version that was replaced by the last
+   * update.
+   *
+   * The catalogue holds only the newest manifest for an application, so the
+   * version to go back to comes from the record's own history. The manifest
+   * names its image by digest, so the restored version runs the image that was
+   * running before, not a tag that may have moved.
+   */
+  async function rollback({ id, owner, actor = null, isAdmin = false }) {
+    const state = load();
+    const stored = findRecord(state, id);
+    if (!stored) return { ok: false, reason: "not_found" };
+    if (owner && !mayActOn(stored, owner, isAdmin)) {
+      return { ok: false, reason: "not_owner" };
+    }
+    const history = Array.isArray(stored.history) ? stored.history : [];
+    const target = history[history.length - 1];
+    if (!target || !target.manifest) {
+      return { ok: false, reason: "no_rollback_available" };
+    }
+    const manifest = target.manifest;
+    if (!runtimes.supports(manifest.runtime.kind)) {
+      return { ok: false, reason: "runtime_not_supported", detail: manifest.runtime.kind };
+    }
+    const requests = checkRequests(manifest, stored.owner);
+    if (!requests.ok) return requests;
+
+    // The version being left is put in the history in place of the one being
+    // restored, so a rollback can itself be rolled back.
+    history[history.length - 1] = {
+      version: stored.version,
+      manifest: stored.manifest,
+      provenance: stored.provenance ?? null,
+      replacedAt: now().toISOString(),
+    };
+    stored.history = history;
+
+    stored.manifest = manifest;
+    stored.version = manifest.version;
+    stored.name = manifest.name;
+    stored.publisher = manifest.publisher;
+    stored.summary = manifest.summary;
+    stored.runtime = manifest.runtime;
+    stored.state = "updating";
+    stored.failureReason = null;
+    stored.journal = { operation: "rollback", startedAt: now().toISOString() };
+    save(state);
+
+    audit?.record({
+      actor,
+      action: "app.rollback",
+      object: `app:${id}`,
+      decision: "allowed",
+      reason: `version ${manifest.version}`,
+    });
+    return finishInstall(id, stored.owner, actor);
+  }
+
+  /**
    * Update an installed application to the catalogue version.
+   *
+   * The version that is being replaced is kept in the record's history, so that
+   * an update can be undone. The history entry carries the whole manifest, not
+   * just its version, because the catalogue holds only the newest manifest and
+   * a rollback has to restore what was actually installed — including the
+   * digest-pinned image it named.
    */
   async function update({ id, owner, actor = null, isAdmin = false }) {
     const state = load();
@@ -320,6 +432,7 @@ export function createAppManager({
     const requests = checkRequests(manifest, stored.owner);
     if (!requests.ok) return requests;
 
+    pushHistory(stored);
     stored.manifest = manifest;
     stored.version = manifest.version;
     stored.name = manifest.name;
@@ -438,12 +551,17 @@ export function createAppManager({
         continue;
       }
       if (decision.decision === "approved") {
-        const grant = ensureGrant(stored, request);
-        if (!grant) {
-          results.push({ key: decision.key, ok: false, reason: "grant_failed" });
-          continue;
+        // Only a storage request becomes a grant. A network or device request
+        // is enforced by the runtime boundary, so the decision is recorded and
+        // the runtime applies it when the application is prepared.
+        if (request.kind === "storage") {
+          const grant = ensureGrant(stored, request);
+          if (!grant) {
+            results.push({ key: decision.key, ok: false, reason: "grant_failed" });
+            continue;
+          }
+          request.grantId = grant.id;
         }
-        request.grantId = grant.id;
       } else {
         revokeGrant(request.grantId);
         request.grantId = null;
@@ -590,6 +708,7 @@ export function createAppManager({
   return {
     install,
     update,
+    rollback,
     remove,
     decidePermissions,
     start,

@@ -4,7 +4,7 @@
 authenticated, permission-checked view of the host. It is **not** a shell and does not
 accept host commands.
 
-**Status: implemented for the Stage 2, Stage 3, and Stage 4 scope, verified by
+**Status: implemented for the Stage 2, Stage 3, Stage 4, and Stage 5 scope, verified by
 `node --test`.** The
 endpoint contract is specified in [../docs/API.md](../docs/API.md); the threat model and
 identity rules are in [../docs/HOST_SERVICE.md](../docs/HOST_SERVICE.md) and
@@ -94,8 +94,32 @@ rather than taking the catalogue down. See [../docs/MANIFEST.md](../docs/MANIFES
 for the schema.
 
 The only runtime the service can install is `none`, which carries no executable code.
-A manifest that asks for the `web` or `oci` runtime is refused with
-`runtime_not_supported`.
+A manifest that asks for the `web` runtime is refused with `runtime_not_supported`.
+The `oci` runtime is available when the container runtime is enabled; see
+[../docs/CONTAINERS.md](../docs/CONTAINERS.md).
+
+### Container runtime
+
+The container adapter is off by default and is registered only when the
+configuration enables it:
+
+```json
+{
+  "runtimes": {
+    "oci": {
+      "enabled": true,
+      "binary": "podman",
+      "endpoint": null,
+      "limits": { "memory": "256M", "cpu": 1, "pids": 128, "scratchSize": "64m" }
+    }
+  }
+}
+```
+
+The engine must be rootless. The adapter refuses to run when the service is
+running as root, when the engine reports itself as rootful, or when the Docker
+socket is the default root-owned one — a `docker` engine therefore needs an
+explicit `endpoint` pointing at a rootless socket.
 
 ## Tests
 
@@ -124,6 +148,30 @@ administrator can; an approval grants exactly the actions the manifest asked for
 manifest that asks for more access produces a new pending request; and untrusted
 manifest content cannot escape its root or reach the prototype chain.
 
+`test/container.test.js` adds the Stage 5 checks. A fake engine records the
+exact argument vector and answers `inspect` from what it was told, so the
+read-back verification is exercised honestly rather than mocked away. It also
+parses mount arguments the way the real engine does — comma-separated fields,
+the last value of a repeated key wins, a bare field other than `ro` rejected —
+so the argument grammar is exercised rather than assumed. The checks cover the
+safe defaults, the isolation read-back, image digest pinning, grant-to-mount
+translation, the mount read-back (a path the engine would read differently, a
+mount that was not asked for, and a mount whose source is not the granted path
+are each refused), network and port translation including the published-port
+read-back, the engine and root checks, the manifest rules for the `oci`
+runtime, the configuration rules, and the rollback operation.
+
+`test/container-live.test.js` is an opt-in integration test against a real
+rootless engine. It is skipped unless the environment names the engine and a
+pinned image:
+
+```sh
+cd host && ROS_CONTAINER_ENGINE=docker \
+  ROS_CONTAINER_IMAGE=alpine@sha256:<digest> \
+  DOCKER_HOST=unix:///run/user/1000/docker-rootless.sock \
+  node --test test/container-live.test.js
+```
+
 ## Layout
 
 | File | Purpose |
@@ -142,4 +190,5 @@ manifest content cannot escape its root or reach the prototype chain.
 | `manifest.js` | Versioned application manifest schema and validation |
 | `catalogue.js` | Application catalogue: a local directory of manifest files |
 | `runtime.js` | Runtime adapter contract and the isolation-boundary check |
+| `runtime-container.js` | Container adapter: rootless OCI engine, safe defaults, isolation read-back, digest pinning |
 | `apps.js` | Application manager: install state, permission requests, lifecycle |

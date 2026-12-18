@@ -11,9 +11,12 @@ verification host and remains untested.
 
 **Platform state:** Stage 1 (the host-platform contract) is written, Stage 2 (rOS Core
 and read-only host integration) is implemented, Stage 3 (the storage broker and the
-permission model) is implemented, and Stage 4 (initial application management) is
-implemented, all as `host/`, an unprivileged, loopback-only Node.js service with no npm
-dependencies. The container runtime and the Stage 6 features are not implemented.
+permission model) is implemented, Stage 4 (initial application management) is
+implemented, and Stage 5 (container runtime integration) is implemented, all as `host/`,
+an unprivileged, loopback-only Node.js service with no npm dependencies. The Stage 6
+features are not implemented. The container runtime is off by default and has been
+verified against a rootless Docker daemon; the Podman path has not been run against a
+live Podman daemon.
 
 ## Implemented in the current repository
 
@@ -44,9 +47,10 @@ dependencies. The container runtime and the Stage 6 features are not implemented
 | Permissions window | `lib/desktop/permissions.js` signs in to the host service, lists the visible storage roots and the grants for the signed-in subject, and revokes a grant | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | Application manifest | `host/manifest.js`: versioned JSON schema 1, validation of identity, runtime, permissions, and resources; refusal of requests no runtime can enforce | Implemented prototype; verified by `node --test` (44 checks) |
 | Application catalogue | `host/catalogue.js`: a local directory of manifest files, read on every call; invalid and duplicate manifests are skipped and recorded | Implemented prototype; verified by `node --test` (44 checks) |
-| Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary; the `none` adapter is the only registered runtime | Implemented prototype; verified by `node --test` (44 checks) |
-| Application manager | `host/apps.js`: journalled and recoverable install, update, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting | Implemented prototype; verified by `node --test` (44 checks) |
+| Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary, and declaring which permission kinds the boundary can actually hold; the `none` adapter runs no code | Implemented prototype; verified by `node --test` (44 checks) |
+| Application manager | `host/apps.js`: journalled and recoverable install, update, rollback, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting | Implemented prototype; verified by `node --test` (44 checks) |
 | Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
+| Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by a live check against a rootless Docker daemon (6 checks); the Podman path has not been run against a live Podman daemon |
 | Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
 | Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
@@ -417,3 +421,122 @@ defects were found by a review of the Stage 4 code:
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
 Stage 4 gaps listed in `docs/SECURITY.md`.
+
+### Container runtime verification (Stage 5)
+
+Run against the current checkout with Node.js v22:
+
+- `node --test host/test/container.test.js` — 49 checks, 0 failures. The fake engine
+  parses mount arguments the way the real engine does (comma-separated fields, the
+  last value of a repeated key wins, a bare field other than `ro` rejected), so the
+  argument grammar is exercised rather than assumed. The checks cover the
+  runtime contract (the container adapter satisfies the adapter interface, declares an
+  enforced container boundary, refuses to run when the service is uid 0, and declares
+  that it holds storage permissions and loopback-bound inbound ports but not outbound
+  network or device access); the safe defaults (the read-only root, `--cap-drop=ALL`,
+  `--security-opt=no-new-privileges`, `--userns=keep-id`, the `1000:1000` user, the
+  disabled network, the process, memory, and CPU limits, the scratch tmpfs, and the
+  management labels are all actually passed to the engine, and the writable scratch
+  area carries `nosuid` and `noexec`); the read-back (a container reported as
+  privileged, without dropped capabilities, running as root, with a writable root
+  filesystem, with a network, in a host PID namespace, or without its memory limit is
+  refused with `isolation_not_enforced` and removed again — one check per setting);
+  image pinning (an image that is not pinned by digest never reaches the engine, the
+  pinned reference is what is pulled, the resolved digest is recorded, and a container
+  whose image was replaced underneath the service reports `image_digest_mismatch`);
+  grant translation (only an approved grant produces a mount, a read-only grant is
+  mounted read-only, no grant produces no mount, a system root is refused with
+  `system_root_not_mountable`, and a revoked grant causes the container to be rebuilt
+  on the next start); the mount read-back (a mount path the engine would read
+  differently is refused with `unsupported_mount_path`, a mount the adapter did not
+  ask for is refused with `unexpected_mount:<path>`, and a mount whose source is not
+  the granted path is refused with `mount_source_mismatch:<path>`); the network rules
+  (an approved inbound port is published as
+  `127.0.0.1:<port>:<port>/tcp` over an internal network, and a port that was not
+  approved is not published and leaves the container with no network; the published
+  set is read back, so an unapproved published port, an approved port that was not
+  published, and a binding off loopback are each refused); the engine
+  itself (a rootful engine is refused with `engine_not_rootless`, an unknown engine is
+  refused with `unsupported_engine`, a multi-service application is refused on Docker
+  with `multi_service_unsupported`, and on Podman the services are placed in one pod);
+  the manifest rules for `oci` runtimes (a missing image, a tagged image, a tagged
+  service image, and an unsafe service name are each refused, and the permission
+  requests for a network are produced with their enforceability); the configuration
+  rules (the runtime is off by default, Docker requires an endpoint, a rootless Podman
+  endpoint is accepted, and an unknown engine is refused); and rollback (the replaced
+  version is kept and restored, the image that was named is restored by digest, a
+  rollback with no history is refused, and a caller who does not own the application is
+  refused).
+- `node --test host/test/service.test.js host/test/storage.test.js host/test/apps.test.js
+  host/test/apps-security.test.js host/test/container.test.js` — 191 checks, 0 failures:
+  142 from Stages 1–4 and 49 from Stage 5, so the earlier behaviour did not regress.
+- Live check against a running rootless Docker daemon
+  (`DOCKER_HOST=unix:///run/user/1000/docker-rootless.sock`, `ROS_CONTAINER_ENGINE=docker`,
+  `ROS_CONTAINER_IMAGE=alpine@sha256:d9e853e8…`) —
+  `node --test host/test/container-live.test.js` — 6 checks, 0 failures. The container is
+  created with the isolation verified; the engine's own description agrees with the
+  isolation that was asked for — read-only root filesystem, `CapDrop: ["ALL"]`,
+  `no-new-privileges` in `SecurityOpt`, `NetworkMode: "none"`, not privileged, no host
+  PID or IPC namespace, `Config.User: "1000:1000"`, `Memory: 268435456`,
+  `PidsLimit: 128`; the container runs the image that was pinned, resolved back to its
+  digest; the application starts and the engine reports it running and healthy; the
+  application stops and the container is removed; and a grant whose path the engine
+  would read differently is refused. The rootless daemon used for this run
+  was started by hand for the verification; the service does not manage it.
+
+Defects found and fixed during this stage. All were found by running the new code —
+the last three by running it against a real engine:
+
+- The adapter's cleanup path called a method on the returned object as if it were a
+  plain function, so undoing a partially created container threw a
+  `ReferenceError` and the container was left behind. Cleanup is now a plain function
+  that the creation path can call.
+- The engine names a container's image by tag rather than by digest, so a check that
+  compared the reported name with the pinned reference was comparing the wrong thing.
+  The image the container runs is now resolved back to its digest and compared with the
+  pinned one.
+- **A comma in a mounted path could redirect the mount.** The engine keeps the last
+  value of a repeated key, so a host path containing `,source=/etc` was parsed as two
+  `source` fields and the container was given the host's `/etc` instead of the granted
+  directory. The read-back accepted it, because it compared only the destination and
+  the access mode. Each mount field is now quoted, a path that cannot be expressed
+  safely is refused with `unsupported_mount_path`, and the reported mount source is
+  compared with the granted host path. The same reproduction now returns
+  `unsupported_mount_path` instead of installing.
+- **A read-write grant could never install.** The adapter wrote `rw` as a bare access
+  field, but the engine's mount grammar requires `key=value` for anything other than
+  `ro` and rejects a bare `rw` as malformed. The access field is now omitted for the
+  writable case, which is the engine's default; a read-write grant installs with
+  `RW: true`.
+- **A mount the adapter never asked for went unnoticed.** An image that declares a
+  `VOLUME` makes the engine add an anonymous writable mount, and the read-back only
+  checked that requested mounts were present. A reported mount that was not requested
+  is now refused with `unexpected_mount:<path>`.
+
+The same pass added verification of the published port set, which had been requested
+but never checked.
+
+Known limitation: **Podman was not verified against a live daemon.** Podman 5.8.9 is
+available in the Nobara 44 repositories but is not installed on the verification host,
+and it could not be installed without a password-bearing `sudo`. The Podman-specific
+behaviour — `keep-id`, pods for a multi-service application, and the internal network —
+is implemented and unit-tested against a faithful fake engine, but has not been run
+against a real Podman daemon. The Docker path was verified against a live rootless
+daemon. This is recorded in `docs/CONTAINERS.md` §9 rather than glossed over.
+
+Regression re-run before committing Stage 5. The container work touched
+`host/apps.js`, `host/api.js`, `host/manifest.js`, and `host/runtime.js`, which the
+browser checks exercise, so all three browser harnesses were re-run against the same
+service and static server as the earlier stages:
+
+- `tests/run.html`: 23 passed, 0 failed in Chromium, Firefox, and WebKit.
+- The Stage 3 browser end-to-end check: 42 of 42 checks passed.
+- The Stage 4 browser end-to-end check: 63 of 63 checks passed, with no unexpected
+  console errors.
+- The live container check was re-run against the rootless Docker daemon: 6 of 6
+  checks passed.
+
+No browser code changed in Stage 5, and no regression was found.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
+Stage 4 and Stage 5 gaps listed in `docs/SECURITY.md`.
