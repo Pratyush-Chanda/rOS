@@ -12,7 +12,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 - [x] Stage 6 eight platform feature tracks (users.js, backup.js, repository.js, tasks.js, remote.js, devices.js, updates.js, portability.js)
 - [x] Stage 6 Administration window for desktop (lib/desktop/administration.js)
 - [x] Stage 6 review record (6.9) recorded in PLAN.md
-Last commit: c853aa4 feat: Stage 7.8 sign out and current-user display in Administration window
+Last commit: 6c0e44c feat: Stage 7.9 cross-user isolation exit test matrix
 
 ## Stage 7 — Multi-user foundation
 - [x] 7.1 Capability matrix for three roles (owner/administrator/member)
