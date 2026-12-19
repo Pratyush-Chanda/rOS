@@ -54,6 +54,12 @@ Records date, question, options considered, choice, and reason. One entry per de
 - Choice: (b).
 - Reason: PLAN.md's Stage 7 section documents the three implemented roles as administrator, operator, and user, and the Stage 6 code, tests, and permissions already use admin/operator/user. Renaming now would touch ROLES, permission unions, route handlers, and tests across the stage with no behavior change. The three-role matrix and default deny are preserved either way; authorization is by permission vocabulary, not role label. Treated as a known reconciliation gap for the maintainer.
 
+### 2026-12-19 | Docs role labels match code | All role references in docs now say administrator/operator/user, matching the code
+
+- Options: (a) leave PROGRESS.md 7.1 and similar status lines saying owner/administrator/member; (b) update them to administrator/operator/user to match the code.
+- Choice: (b).
+- Reason: PROGRESS.md 7.1 said "(owner/administrator/member)" while the code's role vocabulary is administrator/operator/user. Status lines describe the running system, so they are corrected to match the code. Code roles are not renamed. The earlier Stage 7 decision-record entries (owner/administrator/member) are left untouched as historical records; this entry corrects the status documentation without rewriting them.
+
 ### 2026-12-19 | Container halt on user disable | Implemented in the app manager: list running containers owned by the disabled user and stop them
 - Options: (a) container engine tracks users natively; (b) rOS app manager maps app->owner->container and stops them.
 - Choice: (b).

@@ -15,7 +15,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 Last commit: 18f3b33 feat: Stage 8.1 per-user application management over HTTP
 
 ## Stage 7 — Multi-user foundation
-- [x] 7.1 Capability matrix for three roles (owner/administrator/member)
+- [x] 7.1 Capability matrix for three roles (administrator/operator/user)
 - [x] 7.2 Per-user home root auto-creation on user creation; migrate existing users/static roots
 - [x] 7.3 Data handling on user removal (reassign/delete/preserve options, default deny)
 - [x] 7.4 Per-user quotas (storage, CPU, memory, app count)
