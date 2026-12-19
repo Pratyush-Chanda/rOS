@@ -12,7 +12,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 - [x] Stage 6 eight platform feature tracks (users.js, backup.js, repository.js, tasks.js, remote.js, devices.js, updates.js, portability.js)
 - [x] Stage 6 Administration window for desktop (lib/desktop/administration.js)
 - [x] Stage 6 review record (6.9) recorded in PLAN.md
-Last commit: 6c0e44c feat: Stage 7.9 cross-user isolation exit test matrix
+Last commit: fa86fd5 docs: Stage 7 security self-review and review record
 
 ## Stage 7 — Multi-user foundation
 - [x] 7.1 Capability matrix for three roles (owner/administrator/member)
@@ -25,7 +25,7 @@ Last commit: 6c0e44c feat: Stage 7.9 cross-user isolation exit test matrix
 - [x] 7.8 Desktop login/user switching + admin user-management window
 - [x] 7.9 Exit test matrix: user A cannot see/touch user B's files/apps/grants/history/backups; admins can
 - [x] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
-- [ ] Stage 7 exit criteria pass; tag commit stage-7-complete
+- [x] Stage 7 exit criteria pass; tag commit stage-7-complete
 
 ## Stage 8 — Per-user app management
 - [ ] 8.1 Non-admin install/start/stop/update/rollback/remove own apps
