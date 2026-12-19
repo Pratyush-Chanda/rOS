@@ -505,13 +505,31 @@ Decisions deserving human review:
 Non-admin users install, start, stop, update, roll back, and remove their own
 applications; administrators install shared instances with per-user grants.
 
-- [ ] 8.1 Non-admin install/start/stop/update/rollback/remove of their own apps
+- [x] 8.1 Non-admin install/start/stop/update/rollback/remove of their own apps
 - [ ] 8.2 Admin-installed shared instances with per-user grants
 - [ ] 8.3 "My apps" / "Shared with me" views
 - [ ] 8.4 Ownership transfer
 - [ ] 8.5 Per-instance data root and collision-free port allocation
 - [ ] Stage 8 security self-review
 - [ ] Stage 8 exit criteria pass; tag commit stage-8-complete
+
+### 8.1 Stage 8.1 implementation record
+
+Built in this stage (all under `host/`, zero new npm dependencies):
+
+- `host/users.js` — the `user` role gains `apps.manage`, so an ordinary user may install, update, roll back, and remove their own applications over real HTTP; route-level ownership checks (`mayManageApp`) and operation-time quota checks enforce the boundary. No role rename: code roles stay administrator/operator/user.
+- `host/api.js` — `quota_exceeded` added to `APP_ERRORS` and mapped to 403 `permission_denied`.
+- `host/test/users.test.js` — updated expectation: the ordinary user's documented permissions include `apps.manage`.
+- `host/test/apps-security.test.js` — new nested suite "ordinary user application management" over real HTTP: cara and dan (plain-user role) install over their own home root, are refused foreign and system roots, approve their own permission requests, start is refused by the `none` runtime as `runtime_not_startable` while stop reports `stopped`, update and roll back to the pinned version, remove their own app, cannot read/decide/start/remove another user's app (403), and are bounded by the appCount quota through `PUT /users/{name}/quota`.
+
+Tests: `node --test host/test/*.test.js` — 513 checks, 0 failures (82 suites), glob form. `tests/run.html` untouched (no browser code changed in Stage 8.1).
+
+Not verified:
+- Browser-level end-to-end checks of the new application routes: verified with `node:test` against the service directly, not through a browser.
+- Starting an application: the `none` runtime refuses to start (nothing to run), so `start` returns 400 `runtime_not_startable`; that is a Stage 4 runtime limitation, not an 8.1 regression.
+
+Decisions deserving human review:
+- An ordinary user may start an application only to the extent the runtime allows; with the `none` runtime every start is refused. A real runtime (Stage 5) is what makes start meaningful.
 
 ## Stage 9 — CasaOS app compatibility
 

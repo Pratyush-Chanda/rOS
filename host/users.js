@@ -56,6 +56,7 @@ const USER_PERMISSIONS = Object.freeze([
   "storage.write",
   "grants.read",
   "apps.read",
+  "apps.manage",
   "apps.launch",
 ]);
 

@@ -96,6 +96,7 @@ describe("roles", () => {
     const user = ROLES.find((role) => role.id === "user");
     assert.deepEqual([...user.permissions].sort(), [
       "apps.launch",
+      "apps.manage",
       "apps.read",
       "grants.read",
       "host.info.read",

@@ -82,6 +82,7 @@ const APP_ERRORS = {
   already_decided: [409, "conflict"],
   unknown_request: [404, "not_found"],
   unknown_root: [400, "invalid_input"],
+  quota_exceeded: [403, "permission_denied"],
   system_root_not_grantable: [403, "permission_denied"],
   permission_root_not_owned: [403, "permission_denied"],
   root_read_only: [403, "permission_denied"],

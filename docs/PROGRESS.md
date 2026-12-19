@@ -28,7 +28,7 @@ Last commit: fa86fd5 docs: Stage 7 security self-review and review record
 - [x] Stage 7 exit criteria pass; tag commit stage-7-complete
 
 ## Stage 8 — Per-user app management
-- [ ] 8.1 Non-admin install/start/stop/update/rollback/remove own apps
+- [x] 8.1 Non-admin install/start/stop/update/rollback/remove own apps
 - [ ] 8.2 Admin-installed shared instances with per-user grants
 - [ ] 8.3 "My apps" / "Shared with me" views
 - [ ] 8.4 Ownership transfer
