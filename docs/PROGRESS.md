@@ -12,7 +12,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 - [x] Stage 6 eight platform feature tracks (users.js, backup.js, repository.js, tasks.js, remote.js, devices.js, updates.js, portability.js)
 - [x] Stage 6 Administration window for desktop (lib/desktop/administration.js)
 - [x] Stage 6 review record (6.9) recorded in PLAN.md
-Last commit: 19b938e feat: add the Stage 6 Administration window for the desktop
+Last commit: 0a3daae feat: Stage 7 multi-user foundation
 
 ## Stage 7 — Multi-user foundation
 - [x] 7.1 Capability matrix for three roles (owner/administrator/member)
