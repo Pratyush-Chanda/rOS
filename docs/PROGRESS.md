@@ -34,7 +34,7 @@ Last commit: 18f3b33 feat: Stage 8.1 per-user application management over HTTP
 - [ ] 8.4 Ownership transfer
 - [ ] 8.5 Per-instance data root and collision-free port allocation
 - [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 513 checks, 0 failures, 82 suites)
-- [x] Stage 8 exit criteria pass; tag commit stage-8-complete (tag covers the 8.1 scope at the review-record commit plus this review; 8.2-8.5 unstarted)
+- [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (8.2-8.5 unfinished; tag deleted per F1; re-tag only when Stage 8 is genuinely complete)
 Last commit: ba98d04 docs: Stage 8 security self-review and review record
 
 ## Stage 9 — CasaOS app compatibility

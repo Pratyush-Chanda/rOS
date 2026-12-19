@@ -90,3 +90,9 @@ Review scope: the `/api/v1/apps` surface reachable over HTTP after Stage 8.1 —
 Not verified by this review: browser-level end-to-end checks (verified with `node:test` against the service directly, not through a browser); meaningful start/stop (the `none` runtime is the only runtime — a real runtime is Stage 5); shared-instance grants (Stage 8.2, not started).
 
 Decisions deserving human review: none new — the administrator access boundary and the code-role vs decision-record label gap (administrator/operator/user vs owner/administrator/member) were recorded in Stage 7 and are unchanged by Stage 8.1. Authorisation is by permission vocabulary, not role label.
+
+### 2026-12-19 | Stage 8 completion tag | stage-8-complete deleted; not re-created until 8.2-8.5 are done
+
+- Options: (a) keep the stage-8-complete tag on the 8.1 scope; (b) delete it and only tag when every Stage 8 item is DONE or BLOCKED with a recorded reason.
+- Choice: (b).
+- Reason: PLAN.md still shows 8.2-8.5 unstarted and the "Stage 8 exit criteria pass" box unticked. A completion tag on incomplete work contradicts the stage completion rule, so the tag was removed locally and from origin and will be re-created only when Stage 8 is genuinely complete. The underlying 8.1 implementation and its security review remain committed on main.
