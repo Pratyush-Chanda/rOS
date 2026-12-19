@@ -58,3 +58,8 @@ Records date, question, options considered, choice, and reason. One entry per de
 - Options: (a) container engine tracks users natively; (b) rOS app manager maps app->owner->container and stops them.
 - Choice: (b).
 - Reason: The container engine has no rOS user concept; the app manager owns the app->user mapping and is the enforcement point.
+
+### 2026-12-19 | Grant store visibility of runtime-registered roots | Give the grant store an explicit addRoot method, called from user creation when a home root is registered
+- Options: (a) pass the grant store a live root getter so rootById stays in sync with storage automatically; (b) add an explicit addRoot method to the grant store and call it from users.create alongside storage.addRoot.
+- Choice: (b).
+- Reason: grants.create validates root existence against the grant store's own rootById snapshot, fixed at startup; home roots created after the service starts would otherwise be unknown_root and unusable. An explicit addRoot mirrors storage.addRoot's validation (absolute path, known kind, owner required for user/app roots), keeps the grant store's registry consistent, and avoids coupling the grant store to the storage broker's internals.

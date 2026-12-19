@@ -345,6 +345,22 @@ export function createUserStore({
       if (!added.ok) {
         logger?.error("Home root could not be registered", { user: name, reason: added.reason });
       }
+      if (grants && typeof grants.addRoot === "function") {
+        const granted = grants.addRoot({
+          id: homeRootId,
+          path: homeRootPath,
+          kind: "user",
+          owner: name,
+          readOnly: false,
+          label: `${name}'s home`,
+        });
+        if (!granted.ok) {
+          logger?.error("Home root could not be registered with the grant store", {
+            user: name,
+            reason: granted.reason,
+          });
+        }
+      }
     }
 
     audit("user.create", actor, name, { roles: validated.roles });
@@ -825,6 +841,36 @@ export function userRoutes(ctx) {
           return failure(result.reason);
         }
         record(session.user, "user.set_disabled", params.name, "allowed", "disabled changed");
+        return json({ user: result.user });
+      },
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/users/{name}/quota`,
+      permission: "users.manage",
+      handler: async ({ params }) => {
+        const user = service.get(params.name);
+        if (!user) return failure("not_found");
+        const usage = await service.quotaUsage(params.name);
+        return json({
+          name: params.name,
+          quota: user.quota,
+          usage: usage.ok ? { storageBytes: usage.bytes } : null,
+        });
+      },
+    },
+    {
+      method: "PUT",
+      path: `${API_PREFIX}/users/{name}/quota`,
+      permission: "users.manage",
+      handler: async ({ session, params, body }) => {
+        const quota = isPlainObject(body) ? body : {};
+        const result = await service.setQuota(params.name, quota, { actor: session.user });
+        if (!result.ok) {
+          record(session.user, "user.set_quota", params.name, "denied", result.reason);
+          return failure(result.reason);
+        }
+        record(session.user, "user.set_quota", params.name, "allowed", "quota changed");
         return json({ user: result.user });
       },
     },

@@ -509,7 +509,7 @@ export function createRoutes(ctx) {
         // Stage 7: enforce the caller's storageBytes quota on their home root. A
         // quota is a limit checked at operation time, not a reservation.
         if (users && rootId === `home-${session.user}`) {
-          const usage = users.quotaUsage(session.user);
+          const usage = await users.quotaUsage(session.user);
           if (usage.ok) {
             const record = users.get(session.user);
             const limit = record?.quota?.storageBytes ?? null;

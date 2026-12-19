@@ -37,6 +37,14 @@ before(async () => {
   const bootstrap = ensureCredentialsFile(stateDir, { logger });
   credentials = bootstrap.users[0];
   credentials.password = bootstrap.password;
+  // The test administrator needs every users route permission so the quota and
+  // user routes can be exercised over HTTP.
+  credentials.permissions.push("users.manage");
+  fs.writeFileSync(
+    path.join(stateDir, "credentials.json"),
+    JSON.stringify({ users: [credentials] }, null, 2),
+    { mode: 0o600 },
+  );
 
   const config = validateConfig({
     host: "127.0.0.1",
@@ -304,6 +312,167 @@ describe("service", () => {
 
     await new Promise((resolve) => service.server.close(resolve));
     fs.rmSync(stateDirUser, { recursive: true, force: true });
+  });
+
+  describe("user quota", () => {
+    const ORIGIN_USER = "http://localhost:8001";
+
+    async function createUser(url, cookie, csrfToken, name, password, roles) {
+      const response = await fetch(`${url}${API_PREFIX}/users`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ name, password, roles }),
+      });
+      return response;
+    }
+
+    async function asUser(url, name, password, origin = ORIGIN) {
+      const loginResponse = await fetch(`${url}${API_PREFIX}/session`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify({ username: name, password }),
+      });
+      assert.equal(loginResponse.status, 200);
+      const body = await loginResponse.json();
+      const cookie = (loginResponse.headers.get("set-cookie") ?? "").split(";")[0];
+      return { cookie, csrfToken: body.csrfToken };
+    }
+
+    it("reads and sets a user's quota as administrator", async () => {
+      const { cookie, body } = await login(credentials.name, credentials.password);
+      assert.equal((await createUser(baseUrl, cookie, body.csrfToken, "dave", "correct horse battery staple", ["user"])).status, 201);
+
+      let response = await fetch(`${baseUrl}${API_PREFIX}/users/dave/quota`, {
+        headers: { Cookie: cookie, Origin: ORIGIN },
+      });
+      assert.equal(response.status, 200);
+      let quotaBody = await response.json();
+      assert.deepEqual(quotaBody.quota, { storageBytes: null, appCount: null });
+      assert.deepEqual(quotaBody.usage, { storageBytes: 0 });
+
+      response = await fetch(`${baseUrl}${API_PREFIX}/users/dave/quota`, {
+        method: "PUT",
+        headers: {
+          Cookie: cookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": body.csrfToken,
+        },
+        body: JSON.stringify({ storageBytes: 100, appCount: 3 }),
+      });
+      assert.equal(response.status, 200);
+      quotaBody = await response.json();
+      assert.deepEqual(quotaBody.user.quota, { storageBytes: 100, appCount: 3 });
+
+      response = await fetch(`${baseUrl}${API_PREFIX}/users/dave/quota`, {
+        headers: { Cookie: cookie, Origin: ORIGIN },
+      });
+      assert.equal(response.status, 200);
+      quotaBody = await response.json();
+      assert.deepEqual(quotaBody.quota, { storageBytes: 100, appCount: 3 });
+    });
+
+    it("refuses quota changes from a non-administrator", async () => {
+      const stateDirUser = fs.mkdtempSync(path.join(os.tmpdir(), "rosd-test-reader-"));
+      const { salt, hash } = hashPassword("secret-password");
+      fs.writeFileSync(
+        path.join(stateDirUser, "credentials.json"),
+        JSON.stringify({ users: [{ name: "reader", salt, passwordHash: hash, permissions: ["host.info.read"] }] }),
+        { mode: 0o600 },
+      );
+      const config = validateConfig({
+        host: "127.0.0.1",
+        port: 0,
+        allowedOrigins: [ORIGIN_USER],
+        logLevel: "error",
+        stateDir: stateDirUser,
+      });
+      const service = createService({ config, logger });
+      await new Promise((resolve) => service.server.listen(0, "127.0.0.1", resolve));
+      const readerUrl = `http://127.0.0.1:${service.server.address().port}`;
+
+      const { cookie } = await asUser(readerUrl, "reader", "secret-password", ORIGIN_USER);
+      const response = await fetch(`${readerUrl}${API_PREFIX}/users/dave/quota`, {
+        headers: { Cookie: cookie, Origin: ORIGIN_USER },
+      });
+      assert.equal(response.status, 403);
+      const body = await response.json();
+      assert.equal(body.error.code, "permission_denied");
+
+      await new Promise((resolve) => service.server.close(resolve));
+      fs.rmSync(stateDirUser, { recursive: true, force: true });
+    });
+
+    it("enforces the storageBytes quota on writes to the user's home root", async () => {
+      const { cookie, body } = await login(credentials.name, credentials.password);
+      const csrfToken = body.csrfToken;
+      assert.equal((await createUser(baseUrl, cookie, csrfToken, "erin", "correct horse battery staple", ["user"])).status, 201);
+
+      // Administrator grants erin read/write access to her own home root.
+      const grantResponse = await fetch(`${baseUrl}${API_PREFIX}/grants`, {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({
+          subject: { type: "user", id: "erin" },
+          rootId: "home-erin",
+          path: "",
+          actions: ["read", "write"],
+          mode: "read-write",
+        }),
+      });
+      assert.equal(grantResponse.status, 201);
+
+      const quotaResponse = await fetch(`${baseUrl}${API_PREFIX}/users/erin/quota`, {
+        method: "PUT",
+        headers: {
+          Cookie: cookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: JSON.stringify({ storageBytes: 100 }),
+      });
+      assert.equal(quotaResponse.status, 200);
+
+      const { cookie: erinCookie, csrfToken: erinCsrf } = await asUser(baseUrl, "erin", "correct horse battery staple");
+
+      const small = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=home-erin&path=note.txt`, {
+        method: "PUT",
+        headers: {
+          Cookie: erinCookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": erinCsrf,
+        },
+        body: JSON.stringify({ content: "hello world" }),
+      });
+      assert.equal(small.status, 200);
+
+      const tooBig = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=home-erin&path=big.txt`, {
+        method: "PUT",
+        headers: {
+          Cookie: erinCookie,
+          Origin: ORIGIN,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": erinCsrf,
+        },
+        body: JSON.stringify({ content: "x".repeat(200) }),
+      });
+      assert.equal(tooBig.status, 403);
+      const tooBigBody = await tooBig.json();
+      assert.equal(tooBigBody.error.code, "permission_denied");
+      assert.equal(tooBigBody.error.reason, "quota_exceeded");
+    });
   });
 
   it("returns 404 for an unknown endpoint", async () => {

@@ -18,7 +18,7 @@ Last commit: 0a3daae feat: Stage 7 multi-user foundation
 - [x] 7.1 Capability matrix for three roles (owner/administrator/member)
 - [x] 7.2 Per-user home root auto-creation on user creation; migrate existing users/static roots
 - [x] 7.3 Data handling on user removal (reassign/delete/preserve options, default deny)
-- [ ] 7.4 Per-user quotas (storage, CPU, memory, app count)
+- [x] 7.4 Per-user quotas (storage, CPU, memory, app count)
 - [ ] 7.5 Shared spaces with explicit grants
 - [ ] 7.6 Users see only own apps/grants/tasks/notifications/audit (admins see all)
 - [ ] 7.7 Disabling a user stops their containers

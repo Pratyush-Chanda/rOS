@@ -20,6 +20,9 @@ export const GRANT_ACTIONS = Object.freeze(["read", "write", "list"]);
 export const GRANT_MODES = Object.freeze(["read-only", "read-write"]);
 export const SUBJECT_TYPES = Object.freeze(["user", "app"]);
 
+/** The storage root kinds the grant store knows how to validate. */
+export const ROOT_KINDS = Object.freeze(["system", "user", "app"]);
+
 const WRITE_ACTIONS = new Set(["write"]);
 
 function isPlainObject(value) {
@@ -193,6 +196,52 @@ export function createGrantStore({
   }
 
   /**
+   * Register a storage root at runtime so that grants can reference it.
+   *
+   * Used for per-user home roots created after the service has started. The root is
+   * validated the same way as configured roots. Returns { ok: true, root } or
+   * { ok: false, reason }.
+   */
+  function addRoot(raw) {
+    if (!isPlainObject(raw)) return { ok: false, reason: "invalid_root" };
+    if (typeof raw.path !== "string" || !path.isAbsolute(raw.path)) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    const kind = raw.kind ?? "system";
+    if (!ROOT_KINDS.includes(kind)) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    const owner = typeof raw.owner === "string" && raw.owner ? raw.owner : null;
+    if ((kind === "user" || kind === "app") && !owner) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    if (kind === "system") {
+      const root = {
+        id: typeof raw.id === "string" && raw.id ? raw.id : `root-${roots.length}`,
+        path: path.resolve(raw.path),
+        readOnly: true,
+        kind,
+        owner,
+        label: typeof raw.label === "string" ? raw.label : raw.id ?? `root-${roots.length}`,
+      };
+      roots.push(root);
+      rootById.set(root.id, root);
+      return { ok: true, root };
+    }
+    const root = {
+      id: typeof raw.id === "string" && raw.id ? raw.id : `root-${roots.length}`,
+      path: path.resolve(raw.path),
+      readOnly: raw.readOnly === true,
+      kind,
+      owner,
+      label: typeof raw.label === "string" ? raw.label : raw.id ?? `root-${roots.length}`,
+    };
+    roots.push(root);
+    rootById.set(root.id, root);
+    return { ok: true, root };
+  }
+
+  /**
    * Does this subject act for the given owner?
    *
    * A user acts for itself. An application acts for the user that owns it, but only
@@ -258,5 +307,5 @@ export function createGrantStore({
     return { allowed: false, reason: "no_grant", grant: null };
   }
 
-  return { create, list, revoke, evaluate, file };
+  return { create, list, revoke, evaluate, file, addRoot };
 }
