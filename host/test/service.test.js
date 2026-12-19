@@ -82,6 +82,32 @@ async function login(username, password) {
   return { response, body, cookie: sessionCookie };
 }
 
+async function createUser(url, cookie, csrfToken, name, password, roles) {
+  const response = await fetch(`${url}${API_PREFIX}/users`, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      Origin: ORIGIN,
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrfToken,
+    },
+    body: JSON.stringify({ name, password, roles }),
+  });
+  return response;
+}
+
+async function asUser(url, name, password, origin = ORIGIN) {
+  const loginResponse = await fetch(`${url}${API_PREFIX}/session`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Origin: origin },
+    body: JSON.stringify({ username: name, password }),
+  });
+  assert.equal(loginResponse.status, 200);
+  const loginBody = await loginResponse.json();
+  const cookie = (loginResponse.headers.get("set-cookie") ?? "").split(";")[0];
+  return { cookie, csrfToken: loginBody.csrfToken };
+}
+
 describe("configuration", () => {
   it("rejects a non-loopback bind host", () => {
     assert.throws(() => validateConfig({ host: "0.0.0.0" }), /loopback/);
@@ -317,32 +343,6 @@ describe("service", () => {
   describe("user quota", () => {
     const ORIGIN_USER = "http://localhost:8001";
 
-    async function createUser(url, cookie, csrfToken, name, password, roles) {
-      const response = await fetch(`${url}${API_PREFIX}/users`, {
-        method: "POST",
-        headers: {
-          Cookie: cookie,
-          Origin: ORIGIN,
-          "Content-Type": "application/json",
-          "X-CSRF-Token": csrfToken,
-        },
-        body: JSON.stringify({ name, password, roles }),
-      });
-      return response;
-    }
-
-    async function asUser(url, name, password, origin = ORIGIN) {
-      const loginResponse = await fetch(`${url}${API_PREFIX}/session`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", Origin: origin },
-        body: JSON.stringify({ username: name, password }),
-      });
-      assert.equal(loginResponse.status, 200);
-      const body = await loginResponse.json();
-      const cookie = (loginResponse.headers.get("set-cookie") ?? "").split(";")[0];
-      return { cookie, csrfToken: body.csrfToken };
-    }
-
     it("reads and sets a user's quota as administrator", async () => {
       const { cookie, body } = await login(credentials.name, credentials.password);
       assert.equal((await createUser(baseUrl, cookie, body.csrfToken, "dave", "correct horse battery staple", ["user"])).status, 201);
@@ -473,6 +473,149 @@ describe("service", () => {
       assert.equal(tooBigBody.error.code, "permission_denied");
       assert.equal(tooBigBody.error.reason, "quota_exceeded");
     });
+
+    describe("shared spaces", () => {
+      it("lets users read and write a shared root only via explicit grants", async () => {
+        const { cookie, body } = await login(credentials.name, credentials.password);
+        const csrfToken = body.csrfToken;
+
+        assert.equal((await createUser(baseUrl, cookie, csrfToken, "alice", "correct horse battery staple", ["user"])).status, 201);
+        assert.equal((await createUser(baseUrl, cookie, csrfToken, "bob", "correct horse battery staple", ["user"])).status, 201);
+
+        // The administrator registers a shared, writable root at runtime.
+        const sharedPath = path.join(stateDir, "storage", "shared");
+        const rootResponse = await fetch(`${baseUrl}${API_PREFIX}/storage/roots`, {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify({ id: "shared", path: sharedPath, label: "Shared space", kind: "shared", readOnly: false }),
+        });
+        assert.equal(rootResponse.status, 201);
+        const rootBody = await rootResponse.json();
+        assert.equal(rootBody.root.id, "shared");
+        assert.equal(rootBody.root.kind, "shared");
+        assert.equal(rootBody.root.readOnly, false);
+
+        // Alice gets an explicit grant on the shared root; bob gets none.
+        const grantResponse = await fetch(`${baseUrl}${API_PREFIX}/grants`, {
+          method: "POST",
+          headers: {
+            Cookie: cookie,
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": csrfToken,
+          },
+          body: JSON.stringify({
+            subject: { type: "user", id: "alice" },
+            rootId: "shared",
+            path: "",
+            actions: ["read", "write"],
+            mode: "read-write",
+          }),
+        });
+        assert.equal(grantResponse.status, 201);
+        const grantBody = await grantResponse.json();
+        assert.equal(grantBody.grant.subject.id, "alice");
+
+        const { cookie: aliceCookie, csrfToken: aliceCsrf } = await asUser(baseUrl, "alice", "correct horse battery staple");
+
+        // Alice can write and read on the shared root.
+        const writeResponse = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=shared&path=note.txt`, {
+          method: "PUT",
+          headers: {
+            Cookie: aliceCookie,
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": aliceCsrf,
+          },
+          body: JSON.stringify({ content: "shared note" }),
+        });
+        assert.equal(writeResponse.status, 200);
+
+        const readResponse = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=shared&path=note.txt`, {
+          headers: { Cookie: aliceCookie, Origin: ORIGIN },
+        });
+        assert.equal(readResponse.status, 200);
+        const readBody = await readResponse.json();
+        assert.equal(readBody.content, "shared note");
+
+        // Bob, without a grant, cannot write or even see the root.
+        const { cookie: bobCookie, csrfToken: bobCsrf } = await asUser(baseUrl, "bob", "correct horse battery staple");
+        const bobWrite = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=shared&path=note.txt`, {
+          method: "PUT",
+          headers: {
+            Cookie: bobCookie,
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": bobCsrf,
+          },
+          body: JSON.stringify({ content: "bob note" }),
+        });
+        assert.equal(bobWrite.status, 403);
+        const bobWriteBody = await bobWrite.json();
+        assert.equal(bobWriteBody.error.reason, "no_grant");
+
+        const aliceRoots = await fetch(`${baseUrl}${API_PREFIX}/storage/roots`, {
+          headers: { Cookie: aliceCookie, Origin: ORIGIN },
+        });
+        assert.equal(aliceRoots.status, 200);
+        const aliceRootsBody = await aliceRoots.json();
+        assert.equal(aliceRootsBody.roots.some((root) => root.id === "shared"), true);
+
+        const bobRoots = await fetch(`${baseUrl}${API_PREFIX}/storage/roots`, {
+          headers: { Cookie: bobCookie, Origin: ORIGIN },
+        });
+        assert.equal(bobRoots.status, 200);
+        const bobRootsBody = await bobRoots.json();
+        assert.equal(bobRootsBody.roots.some((root) => root.id === "shared"), false);
+
+        // Revoking Alice's grant immediately removes her access.
+        const revokeResponse = await fetch(`${baseUrl}${API_PREFIX}/grants?id=${grantBody.grant.id}`, {
+          method: "DELETE",
+          headers: { Cookie: cookie, Origin: ORIGIN, "X-CSRF-Token": csrfToken },
+        });
+        assert.equal(revokeResponse.status, 200);
+
+        const aliceWriteAgain = await fetch(`${baseUrl}${API_PREFIX}/storage/file?root=shared&path=note.txt`, {
+          method: "PUT",
+          headers: {
+            Cookie: aliceCookie,
+            Origin: ORIGIN,
+            "Content-Type": "application/json",
+            "X-CSRF-Token": aliceCsrf,
+          },
+          body: JSON.stringify({ content: "after revoke" }),
+        });
+        assert.equal(aliceWriteAgain.status, 403);
+        const aliceWriteAgainBody = await aliceWriteAgain.json();
+        assert.equal(aliceWriteAgainBody.error.reason, "no_grant");
+      });
+    });
+  });
+
+  it("refuses root registration from a non-administrator", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const csrfToken = body.csrfToken;
+    assert.equal((await createUser(baseUrl, cookie, csrfToken, "reader", "correct horse battery staple", ["user"])).status, 201);
+    const { cookie: readerCookie, csrfToken: readerCsrf } = await asUser(baseUrl, "reader", "correct horse battery staple");
+
+    const response = await fetch(`${baseUrl}${API_PREFIX}/storage/roots`, {
+      method: "POST",
+      headers: {
+        Cookie: readerCookie,
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": readerCsrf,
+      },
+      body: JSON.stringify({ id: "evil", path: "/tmp/rosd-evil-root", kind: "shared", readOnly: false }),
+    });
+    assert.equal(response.status, 403);
+    const body2 = await response.json();
+    assert.equal(body2.error.code, "permission_denied");
   });
 
   it("returns 404 for an unknown endpoint", async () => {

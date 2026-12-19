@@ -15,7 +15,7 @@ import path from "node:path";
 /** Characters that are never allowed in a request path. */
 const FORBIDDEN = /[\u0000-\u001f\u007f]/;
 
-const ROOT_KINDS = ["system", "user", "app"];
+const ROOT_KINDS = ["system", "user", "shared", "app"];
 
 /**
  * Canonicalise a relative path inside a root.

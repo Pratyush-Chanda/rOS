@@ -21,7 +21,7 @@ export const GRANT_MODES = Object.freeze(["read-only", "read-write"]);
 export const SUBJECT_TYPES = Object.freeze(["user", "app"]);
 
 /** The storage root kinds the grant store knows how to validate. */
-export const ROOT_KINDS = Object.freeze(["system", "user", "app"]);
+export const ROOT_KINDS = Object.freeze(["system", "user", "shared", "app"]);
 
 const WRITE_ACTIONS = new Set(["write"]);
 

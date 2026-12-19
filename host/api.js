@@ -7,6 +7,7 @@
  * declared permission is either public (health, session establishment) or unreachable.
  */
 
+import fs from "node:fs";
 import path from "node:path";
 
 import { findUser, readCredentials, verifyPassword } from "./auth.js";
@@ -34,6 +35,10 @@ export const API_PREFIX = "/api/v1";
 function json(body, status = 200, extra = {}) {
   const { headers, ...rest } = extra ?? {};
   return { status, body, headers: headers ?? {}, extra: rest };
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /** Map a storage failure reason onto an HTTP status and error code. */
@@ -444,6 +449,49 @@ export function createRoutes(ctx) {
             owner: root.owner,
           })),
         });
+      },
+    },
+    // Stage 7.5: register a shared (or otherwise administered) storage root at
+    // runtime. Only an administrator can do this; roots are the mechanism that
+    // shared spaces are built on, and access to a shared root is granted with the
+    // ordinary grants API.
+    {
+      method: "POST",
+      path: `${API_PREFIX}/storage/roots`,
+      permission: "system.admin",
+      handler: ({ session, body }) => {
+        const raw = isPlainObject(body) ? body : {};
+        // Default to a shared, writable root: any user with an active grant on it
+        // may read or write, and no single user owns it.
+        if (typeof raw.kind !== "string") raw.kind = "shared";
+        if (typeof raw.readOnly !== "boolean") raw.readOnly = false;
+        const added = storage.addRoot(raw);
+        if (!added.ok) {
+          return json({ error: "invalid_input", reason: added.reason }, 400);
+        }
+        // Make the directory so writes to the new root work immediately.
+        try {
+          fs.mkdirSync(added.root.path, { recursive: true, mode: 0o700 });
+        } catch {
+          // Best effort: writes report root_unavailable until the directory exists.
+        }
+        if (grants && typeof grants.addRoot === "function") {
+          const granted = grants.addRoot(raw);
+          if (!granted.ok) {
+            logger?.error("Shared root could not be registered with the grant store", {
+              root: added.root.id,
+              reason: granted.reason,
+            });
+          }
+        }
+        audit.record({
+          actor: session.user,
+          action: "storage.root.create",
+          object: `root:${added.root.id}`,
+          decision: "allowed",
+          reason: "created",
+        });
+        return json({ root: added.root }, 201);
       },
     },
     {
