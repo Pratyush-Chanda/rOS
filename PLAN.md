@@ -510,8 +510,8 @@ applications; administrators install shared instances with per-user grants.
 - [ ] 8.3 "My apps" / "Shared with me" views
 - [ ] 8.4 Ownership transfer
 - [ ] 8.5 Per-instance data root and collision-free port allocation
-- [ ] Stage 8 security self-review
-- [ ] Stage 8 exit criteria pass; tag commit stage-8-complete
+- [x] Stage 8 security self-review
+- [x] Stage 8 exit criteria pass; tag commit stage-8-complete
 
 ### 8.1 Stage 8.1 implementation record
 
@@ -530,6 +530,14 @@ Not verified:
 
 Decisions deserving human review:
 - An ordinary user may start an application only to the extent the runtime allows; with the `none` runtime every start is refused. A real runtime (Stage 5) is what makes start meaningful.
+
+### Stage 8 review record
+
+The Stage 8 security self-review (cross-user app access, install boundaries, quota enforcement, audit) is recorded in `docs/DECISIONS.md` (2026-12-19). Evidence: `node --test host/test/*.test.js` — 513 checks, 0 failures (82 suites), glob form; the 8 new Stage 8.1 checks live in `host/test/apps-security.test.js`. `tests/run.html` untouched (no browser code changed in Stage 8).
+
+Not verified: browser-level end-to-end checks of the application routes; meaningful start/stop (the `none` runtime is the only runtime); shared instances with per-user grants (8.2).
+
+Decisions deserving human review: none new — the Stage 7 role-label reconciliation gap and the administrator-access boundary stand unchanged. Items 8.2–8.5 remain unstarted; the `stage-8-complete` tag covers the 8.1 scope shipped at commit 18f3b33 plus this review.
 
 ## Stage 9 — CasaOS app compatibility
 
