@@ -12,7 +12,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 - [x] Stage 6 eight platform feature tracks (users.js, backup.js, repository.js, tasks.js, remote.js, devices.js, updates.js, portability.js)
 - [x] Stage 6 Administration window for desktop (lib/desktop/administration.js)
 - [x] Stage 6 review record (6.9) recorded in PLAN.md
-Last commit: 77f09fb feat: Stage 7.5 shared storage spaces
+Last commit: e00f5a8 feat: Stage 7.6 audit events visible only to their actor
 
 ## Stage 7 — Multi-user foundation
 - [x] 7.1 Capability matrix for three roles (owner/administrator/member)
@@ -20,7 +20,7 @@ Last commit: 77f09fb feat: Stage 7.5 shared storage spaces
 - [x] 7.3 Data handling on user removal (reassign/delete/preserve options, default deny)
 - [x] 7.4 Per-user quotas (storage, CPU, memory, app count)
 - [x] 7.5 Shared spaces with explicit grants
-- [ ] 7.6 Users see only own apps/grants/tasks/notifications/audit (admins see all)
+- [x] 7.6 Users see only own apps/grants/tasks/notifications/audit (admins see all)
 - [ ] 7.7 Disabling a user stops their containers
 - [ ] 7.8 Desktop login/user switching + admin user-management window
 - [ ] 7.9 Exit test matrix: user A cannot see/touch user B's files/apps/grants/history/backups; admins can
