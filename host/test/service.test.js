@@ -662,6 +662,36 @@ describe("service", () => {
     assert.ok(events.every((event) => typeof event.timestamp === "string"));
   });
 
+  it("shows an operator only their own audit events, and an administrator all of them", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const csrfToken = body.csrfToken;
+    assert.equal(
+      (await createUser(baseUrl, cookie, csrfToken, "audit-op", "correct horse battery staple", ["operator"])).status,
+      201,
+    );
+
+    // The operator signs in on their own: session.create is recorded with actor audit-op.
+    const { cookie: opCookie } = await asUser(baseUrl, "audit-op", "correct horse battery staple");
+
+    const mineResponse = await fetch(`${baseUrl}${API_PREFIX}/audit/events`, {
+      headers: { Cookie: opCookie, Origin: ORIGIN },
+    });
+    assert.equal(mineResponse.status, 200);
+    const mineBody = await mineResponse.json();
+    assert.ok(mineBody.events.length > 0, "the operator should see at least their own sign-in");
+    assert.ok(
+      mineBody.events.every((event) => event.actor === "audit-op" || event.actor === null),
+      "every visible event must be the operator's own",
+    );
+
+    const allResponse = await fetch(`${baseUrl}${API_PREFIX}/audit/events`, {
+      headers: { Cookie: cookie, Origin: ORIGIN },
+    });
+    assert.equal(allResponse.status, 200);
+    const allBody = await allResponse.json();
+    assert.ok(allBody.events.some((event) => event.actor === "audit-op"), "the administrator sees the operator's events");
+  });
+
   it("rejects an unauthenticated session cookie value", async () => {
     const response = await fetch(`${baseUrl}${API_PREFIX}/host/identity`, {
       headers: { Cookie: "ros_session=not-a-real-session", Origin: ORIGIN },

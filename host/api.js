@@ -409,14 +409,18 @@ export function createRoutes(ctx) {
       method: "GET",
       path: `${API_PREFIX}/audit/events`,
       permission: "host.logs.read",
-      handler: ({ query }) => {
+      handler: ({ session, query }) => {
         const limit = Number.parseInt(query.get("limit") ?? "200", 10);
         const since = query.get("since");
         const events = audit.read({
           limit: Number.isFinite(limit) ? limit : 200,
           since: since && /^\d{4}-\d{2}-\d{2}T/.test(since) ? since : null,
         });
-        return json({ events });
+        // Stage 7.6: a caller who is not an administrator sees only the events
+        // they caused; an administrator sees every event.
+        const isAdmin = session.permissions.includes("system.admin");
+        const visible = isAdmin ? events : events.filter((event) => event.actor === session.user);
+        return json({ events: visible });
       },
     },
 
