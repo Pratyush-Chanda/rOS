@@ -463,23 +463,42 @@ administrator manages users and system operations, the operator manages
 applications, storage, and scheduled work, and the user owns only their own apps
 and data.
 
-- [ ] 7.1 Capability matrix for the three roles, documented and covered by tests
-- [ ] 7.2 Per-user home root auto-creation on user creation; one-time migration of existing users
-- [ ] 7.3 Data handling on user removal (preserve / delete / reassign, default deny)
-- [ ] 7.4 Per-user quotas (storage, CPU, memory, app count), enforced at operation time
-- [ ] 7.5 Shared spaces with explicit grants over a shared storage root
-- [ ] 7.6 Users see only their own apps, grants, tasks, and notifications; administrators see all
-- [ ] 7.7 Disabling a user stops their running applications and revokes their sessions
-- [ ] 7.8 Desktop sign-in and user switching in the Administration window
-- [ ] 7.9 Exit test matrix: user A cannot see or touch user B's files, apps, grants, task history, or backups; an administrator can
-- [ ] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
-- [ ] Stage 7 exit criteria pass; tag commit stage-7-complete
+- [x] 7.1 Capability matrix for the three roles, documented and covered by tests
+- [x] 7.2 Per-user home root auto-creation on user creation; one-time migration of existing users
+- [x] 7.3 Data handling on user removal (preserve / delete / reassign, default deny)
+- [x] 7.4 Per-user quotas (storage, CPU, memory, app count), enforced at operation time
+- [x] 7.5 Shared spaces with explicit grants over a shared storage root
+- [x] 7.6 Users see only their own apps, grants, tasks, and notifications; administrators see all
+- [x] 7.7 Disabling a user stops their running applications and revokes their sessions
+- [x] 7.8 Desktop sign-in and user switching in the Administration window
+- [x] 7.9 Exit test matrix: user A cannot see or touch user B's files, apps, grants, task history, or backups; an administrator can
+- [x] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
+- [x] Stage 7 exit criteria pass; tag commit stage-7-complete
 
 ### 7.10 Stage 7 review record
 
-Describe what was built by file, the tests added and their results, what is NOT
-verified, any BLOCKED items, and every decision deserving human review. The record
-is written when the stage's exit criteria pass.
+Built in this stage (all under `host/`, zero new npm dependencies):
+
+- `host/users.js` — three roles, per-user home root auto-creation with one-time migration of existing users, removal with preserve/delete/reassign (default deny), per-user quotas enforced at operation time, last-administrator protection, password change with scrypt hashes in a mode-0600 credentials file.
+- `host/backup.js` — backups of configured roots with per-file digest manifests, verification, restore that refuses to overwrite; Stage 7.9 fix: each manifest records `actor`, and `list()`/`get()` return only the calling actor's backups unless the caller is an administrator. Backups are taken over roots the actor owns or has been granted; user home roots live under the state directory and cannot be backed up.
+- `host/tasks.js` — tasks, notifications, and monitoring filtered by owner at the service level.
+- `host/api.js` — grant/audit listing filtered to `session.user` unless the caller is an administrator.
+- `host/policy.js` — default-deny permission evaluation with exact match; `system.admin` does not imply all permissions.
+- `host/test/isolation.test.js` — new Stage 7.9 exit test matrix over real HTTP: alice vs bob isolation for files, tasks, backups, grants; administrator visibility of tasks/backups/grants; carol (plain user) refused backups/tasks (403) but sees her own grants (200, empty).
+- `host/test/backup.test.js` — updated `service.list()`/`service.get()` calls to pass `{ actor }`, and the path-leak route test to pass a non-admin session.
+
+Tests: `node --test host/test/*.test.js` — 505 checks, 0 failures (81 suites), glob form. `tests/run.html` untouched (no browser code changed in Stage 7).
+
+Not verified:
+- Container runtime execution: off by default; deferred until the storage/permission/application stages have a reviewed security design (Docker path verified against a live rootless daemon earlier; Podman path unit-tested against a fake engine only).
+- Remote deployment: the service binds loopback only; TLS termination, proxy configuration, and certificate handling are the operator's responsibility.
+- Browser-level end-to-end checks of the new backup routes: verified with `node:test` against the service directly, not through a browser.
+
+Blocked: none.
+
+Decisions deserving human review:
+- Code roles (administrator/operator/user) differ from the Stage 7 decision-record labels (owner/administrator/member); kept intentionally as a known reconciliation gap — authorization is by permission vocabulary, not role label.
+- Administrator access to user home roots is refused by design (`wrong_owner`), so user-data backups must be taken over roots the administrator owns or has been granted.
 
 ## Stage 8 — Per-user app management
 

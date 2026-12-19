@@ -24,7 +24,7 @@ Last commit: 6c0e44c feat: Stage 7.9 cross-user isolation exit test matrix
 - [x] 7.7 Disabling a user stops their running applications and revokes their sessions
 - [x] 7.8 Desktop login/user switching + admin user-management window
 - [x] 7.9 Exit test matrix: user A cannot see/touch user B's files/apps/grants/history/backups; admins can
-- [ ] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
+- [x] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
 - [ ] Stage 7 exit criteria pass; tag commit stage-7-complete
 
 ## Stage 8 — Per-user app management
