@@ -206,6 +206,10 @@ export function createService({ config, logger, audit, sessions } = {}) {
   const users = createUserStore({
     stateDir: resolvedConfig.stateDir,
     logger: resolvedLogger,
+    storage,
+    sessions: resolvedSessions,
+    apps,
+    grants,
   });
   const backups = createBackupService({
     stateDir: resolvedConfig.stateDir,

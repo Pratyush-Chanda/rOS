@@ -454,6 +454,103 @@ a signed distribution channel — a digest pins content, not provenance. The
 Stage 5 Podman limitation still stands: the Podman path has never been run
 against a live daemon.
 
+## Stage 7 — Multi-user foundation
+
+Per-user storage roots, per-user quotas, shared spaces, user removal with explicit
+data handling, and the visibility boundary between users. The service keeps the
+three roles implemented in Stage 6 (administrator, operator, user): the
+administrator manages users and system operations, the operator manages
+applications, storage, and scheduled work, and the user owns only their own apps
+and data.
+
+- [ ] 7.1 Capability matrix for the three roles, documented and covered by tests
+- [ ] 7.2 Per-user home root auto-creation on user creation; one-time migration of existing users
+- [ ] 7.3 Data handling on user removal (preserve / delete / reassign, default deny)
+- [ ] 7.4 Per-user quotas (storage, CPU, memory, app count), enforced at operation time
+- [ ] 7.5 Shared spaces with explicit grants over a shared storage root
+- [ ] 7.6 Users see only their own apps, grants, tasks, and notifications; administrators see all
+- [ ] 7.7 Disabling a user stops their running applications and revokes their sessions
+- [ ] 7.8 Desktop sign-in and user switching in the Administration window
+- [ ] 7.9 Exit test matrix: user A cannot see or touch user B's files, apps, grants, task history, or backups; an administrator can
+- [ ] Stage 7 security self-review (cross-user access, path traversal, symlinks, auth/audit, quota checks)
+- [ ] Stage 7 exit criteria pass; tag commit stage-7-complete
+
+### 7.10 Stage 7 review record
+
+Describe what was built by file, the tests added and their results, what is NOT
+verified, any BLOCKED items, and every decision deserving human review. The record
+is written when the stage's exit criteria pass.
+
+## Stage 8 — Per-user app management
+
+Non-admin users install, start, stop, update, roll back, and remove their own
+applications; administrators install shared instances with per-user grants.
+
+- [ ] 8.1 Non-admin install/start/stop/update/rollback/remove of their own apps
+- [ ] 8.2 Admin-installed shared instances with per-user grants
+- [ ] 8.3 "My apps" / "Shared with me" views
+- [ ] 8.4 Ownership transfer
+- [ ] 8.5 Per-instance data root and collision-free port allocation
+- [ ] Stage 8 security self-review
+- [ ] Stage 8 exit criteria pass; tag commit stage-8-complete
+
+## Stage 9 — CasaOS app compatibility
+
+A Compose-to-manifest translator (translation only; Compose is never executed)
+that maps volumes to storage grants, ports to approved inbound ports, limits and
+health checks to resources, and multi-container applications to service lists.
+Privileged mode, host networking, added capabilities, devices, docker.sock, bind
+mounts outside configured roots, and unrecognised keys are refused.
+
+- [ ] 9.1 Compose-to-manifest translator (never run Compose)
+- [ ] 9.2 Volume -> storage grant mapping
+- [ ] 9.3 Port -> approved inbound port mapping
+- [ ] 9.4 Limits/health -> resources
+- [ ] 9.5 Multi-container -> service list
+- [ ] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys
+- [ ] 9.7 Tag -> digest resolution at import
+- [ ] 9.8 Compatibility badge per app
+- [ ] 9.9 CasaOS store repos as HTTPS repository sources
+- [ ] 9.10 Acceptance run of 6-8 apps plus at least 2 blocked apps
+- [ ] Stage 9 security self-review
+- [ ] Stage 9 exit criteria pass; tag commit stage-9-complete
+
+## Stage 10 — Files app
+
+A storage-broker-backed files app for the desktop: resumable size-limited upload,
+range-request download, create/rename/move/copy/delete, bulk operations, conflict
+handling, atomic writes, per-user trash with retention/restore, search, starred
+items, typed paths, free space and quota display, out-of-service previews and
+thumbnails, internal sharing via grants, opt-in expiring and password-protected
+share links, opt-in WebDAV (SMB deferred), per-user backup/restore that never
+overwrites existing files, and a container symlink non-following test.
+
+- [ ] 10.1 Storage-broker-backed files app replacing the in-memory view
+- [ ] 10.2 Resumable size-limited upload
+- [ ] 10.3 Range-request download
+- [ ] 10.4 Create/rename/move/copy/delete
+- [ ] 10.5 Bulk operations
+- [ ] 10.6 Conflict handling
+- [ ] 10.7 Atomic writes
+- [ ] 10.8 Per-user trash with retention/restore
+- [ ] 10.9 Search
+- [ ] 10.10 Starred items
+- [ ] 10.11 Typed path
+- [ ] 10.12 Free space/quota display
+- [ ] 10.13 Previews/thumbnails decoded out of rosd
+- [ ] 10.14 Internal sharing via grants
+- [ ] 10.15 Expiring/password-protected share links (opt-in)
+- [ ] 10.16 WebDAV (opt-in, SMB deferred)
+- [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
+- [ ] 10.18 Container symlink non-following test
+- [ ] Stage 10 security self-review
+- [ ] Stage 10 exit criteria pass; tag commit stage-10-complete
+
+### After Stage 10
+
+- [ ] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)
+- [ ] STOP (no features beyond this prompt)
+
 ## Change control
 
 Do not mark an item complete based only on code being present. Record the implementation and verification evidence. If priorities change, update this plan deliberately and retain the reason for the change.

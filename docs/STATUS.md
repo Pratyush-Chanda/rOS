@@ -56,7 +56,7 @@ been run against a live Podman daemon.
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
-| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal, and protection for the last administrator | Implemented prototype; verified by `node --test` (46 checks) |
+| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal with preserve/delete/reassign data handling, per-user quotas, and protection for the last administrator | Implemented prototype; verified by `node --test` (59 checks in users.test.js; 494 across the host suite) |
 | Backups and restore | `host/backup.js`: a backup of the configured roots with a per-file digest manifest, verification, and a restore that refuses to overwrite | Implemented prototype; verified by `node --test` (15 checks) |
 | Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, checked against a public-address rule before and during the request, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (46 checks) |
 | Tasks, notifications, monitoring | `host/tasks.js`: scheduled tasks over a fixed action vocabulary and target ids, a bounded run history, bounded notifications, and a monitoring report that raises a notification on a state change only | Implemented prototype; verified by `node --test` (41 checks) |
@@ -119,8 +119,9 @@ The following platform capabilities are not currently present:
   an explicitly configured list of roots; it is not a general host filesystem view.)
 - Per-user and per-application grants, review, and revocation. (Stage 3 implements these for
   the host service's configured storage roots.)
-- Storage quotas and usage reporting per root. (Stage 6 implements backups and a restore of
-  the configured roots, but not quotas.)
+- Storage quotas and usage reporting per user (storage bytes and app count), enforced at
+  write and install time on the user's home root. (Stage 6 implements backups and a
+  restore of the configured roots.)
 - Real host process/service management.
 - Host device monitoring. (Stage 6 implements a device inventory, a policy, and a decision
   record; it does not open a device and hand it to an application runtime.)

@@ -13,6 +13,8 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import { ensureCredentialsFile, verifyPassword } from "../auth.js";
 import { PERMISSIONS } from "../policy.js";
 import { createUserStore, describeRoles, ROLES, validateRoles } from "../users.js";
+import { createStorage } from "../storage.js";
+import { createGrantStore } from "../grants.js";
 
 const PASSWORD = "correct horse battery staple";
 
@@ -212,15 +214,15 @@ describe("user records", () => {
     assert.equal(again.reason, "already_exists");
   });
 
-  it("removes a user", () => {
+  it("removes a user", async () => {
     store.create({ name: "alice", password: PASSWORD, roles: ["user"] });
-    const removed = store.remove("alice", { actor: "admin" });
+    const removed = await store.remove("alice", { actor: "admin" });
     assert.equal(removed.ok, true);
     assert.equal(store.get("alice"), null);
   });
 
-  it("refuses to remove an unknown user", () => {
-    const removed = store.remove("nobody", { actor: "admin" });
+  it("refuses to remove an unknown user", async () => {
+    const removed = await store.remove("nobody", { actor: "admin" });
     assert.equal(removed.ok, false);
     assert.equal(removed.reason, "not_found");
   });
@@ -234,10 +236,10 @@ describe("verification", () => {
     assert.equal(store.verify("nobody", PASSWORD), false);
   });
 
-  it("does not verify a disabled user", () => {
+  it("does not verify a disabled user", async () => {
     store.create({ name: "alice", password: PASSWORD, roles: ["user"] });
     assert.equal(store.verify("alice", PASSWORD), true);
-    const disabled = store.setDisabled("alice", true, { actor: "admin" });
+    const disabled = await store.setDisabled("alice", true, { actor: "admin" });
     assert.equal(disabled.ok, true);
     assert.equal(disabled.user.disabled, true);
     assert.equal(store.verify("alice", PASSWORD), false);
@@ -245,8 +247,8 @@ describe("verification", () => {
 });
 
 describe("the last administrator", () => {
-  it("refuses to remove the last administrator", () => {
-    const removed = store.remove("admin", { actor: "admin" });
+  it("refuses to remove the last administrator", async () => {
+    const removed = await store.remove("admin", { actor: "admin" });
     assert.equal(removed.ok, false);
     assert.equal(removed.reason, "last_administrator");
   });
@@ -257,29 +259,29 @@ describe("the last administrator", () => {
     assert.equal(result.reason, "last_administrator");
   });
 
-  it("refuses to disable the last administrator", () => {
-    const result = store.setDisabled("admin", true, { actor: "admin" });
+  it("refuses to disable the last administrator", async () => {
+    const result = await store.setDisabled("admin", true, { actor: "admin" });
     assert.equal(result.ok, false);
     assert.equal(result.reason, "last_administrator");
   });
 
-  it("allows the change once a second administrator exists", () => {
+  it("allows the change once a second administrator exists", async () => {
     store.create({ name: "root", password: PASSWORD, roles: ["admin"], actor: "admin" });
-    const disabled = store.setDisabled("admin", true, { actor: "root" });
+    const disabled = await store.setDisabled("admin", true, { actor: "root" });
     assert.equal(disabled.ok, true);
     assert.equal(disabled.user.disabled, true);
 
     // A disabled administrator does not count, so the remaining administrator is
     // now the last one and cannot be removed.
-    const removed = store.remove("root", { actor: "root" });
+    const removed = await store.remove("root", { actor: "root" });
     assert.equal(removed.ok, false);
     assert.equal(removed.reason, "last_administrator");
   });
 
-  it("allows the removal of a disabled administrator while another one is enabled", () => {
+  it("allows the removal of a disabled administrator while another one is enabled", async () => {
     store.create({ name: "root", password: PASSWORD, roles: ["admin"], actor: "admin" });
-    assert.equal(store.setDisabled("admin", true, { actor: "root" }).ok, true);
-    assert.equal(store.remove("admin", { actor: "root" }).ok, true);
+    assert.equal((await store.setDisabled("admin", true, { actor: "root" })).ok, true);
+    assert.equal((await store.remove("admin", { actor: "root" })).ok, true);
     assert.equal(store.get("admin"), null);
   });
 });
@@ -306,16 +308,16 @@ describe("roles and state changes", () => {
     assert.equal(result.reason, "not_found");
   });
 
-  it("refuses to disable an unknown user", () => {
-    const result = store.setDisabled("nobody", true, { actor: "admin" });
+  it("refuses to disable an unknown user", async () => {
+    const result = await store.setDisabled("nobody", true, { actor: "admin" });
     assert.equal(result.ok, false);
     assert.equal(result.reason, "not_found");
   });
 
-  it("enables a disabled user again", () => {
+  it("enables a disabled user again", async () => {
     store.create({ name: "alice", password: PASSWORD, roles: ["user"] });
-    store.setDisabled("alice", true, { actor: "admin" });
-    const enabled = store.setDisabled("alice", false, { actor: "admin" });
+    await store.setDisabled("alice", true, { actor: "admin" });
+    const enabled = await store.setDisabled("alice", false, { actor: "admin" });
     assert.equal(enabled.ok, true);
     assert.equal(enabled.user.disabled, false);
     assert.equal(store.verify("alice", PASSWORD), true);
@@ -432,5 +434,221 @@ describe("the credentials file", () => {
     assert.equal(typeof alice.passwordHash, "string");
     assert.notEqual(alice.salt, alice.passwordHash);
     assert.equal(verifyPassword(PASSWORD, alice.salt, alice.passwordHash), true);
+  });
+});
+
+describe("Stage 7: per-user storage and quotas", () => {
+  const PASSWORD = "correct horse battery staple";
+
+  let homeStateDir;
+  let storage;
+  let store;
+
+  beforeEach(() => {
+    homeStateDir = fs.mkdtempSync(path.join(os.tmpdir(), "rosd-stage7-home-"));
+    fs.mkdirSync(path.join(homeStateDir, "storage"), { recursive: true });
+    storage = createStorage({
+      roots: [
+        { id: "system", path: path.join(homeStateDir, "system"), kind: "system" },
+      ],
+      logger: null,
+    });
+    store = createUserStore({
+      stateDir: homeStateDir,
+      logger: null,
+      storage,
+      grants: grantsStoreCreate(),
+    });
+  });
+
+  afterEach(() => {
+    if (homeStateDir) fs.rmSync(homeStateDir, { recursive: true, force: true });
+  });
+
+  it("auto-creates a private home root when a user is created", () => {
+    const result = store.create({ name: "alice", password: PASSWORD, roles: ["user"] });
+    assert.equal(result.ok, true);
+    const root = storage.root("home-alice");
+    assert.ok(root, "home root should be registered");
+    assert.equal(root.kind, "user");
+    assert.equal(root.owner, "alice");
+    assert.equal(root.readOnly, false);
+    assert.ok(fs.existsSync(path.join(homeStateDir, "storage", "users", "alice")));
+  });
+
+  it("reports quota fields in the public view", () => {
+    store.create({ name: "bob", password: PASSWORD, roles: ["user"] });
+    const view = store.get("bob");
+    assert.deepEqual(view.quota, { storageBytes: null, appCount: null });
+  });
+
+  it("sets and reads per-user quota limits", () => {
+    store.create({ name: "carol", password: PASSWORD, roles: ["user"] });
+    const result = store.setQuota("carol", { storageBytes: 1024, appCount: 2 });
+    assert.equal(result.ok, true);
+    const view = store.get("carol");
+    assert.deepEqual(view.quota, { storageBytes: 1024, appCount: 2 });
+  });
+
+  it("refuses an invalid quota", () => {
+    store.create({ name: "carol", password: PASSWORD, roles: ["user"] });
+    assert.equal(store.setQuota("carol", { storageBytes: -1 }).ok, false);
+    assert.equal(store.setQuota("carol", { appCount: -1 }).ok, false);
+    assert.equal(store.setQuota("nobody", { storageBytes: 1024 }).ok, false);
+  });
+
+  it("reports current storage usage of a user's home root", async () => {
+    store.create({ name: "dave", password: PASSWORD, roles: ["user"] });
+    const usage = await store.quotaUsage("dave");
+    assert.equal(usage.ok, true);
+    assert.equal(usage.bytes, 0);
+
+    const root = storage.root("home-dave");
+    await storage.writeText(root.id, "note.txt", "hello world");
+    assert.equal((await store.quotaUsage("dave")).bytes, 11);
+  });
+
+  it("refuses removal when the user has data (preserve by default)", async () => {
+    store.create({ name: "erin", password: PASSWORD, roles: ["user"] });
+    const root = storage.root("home-erin");
+    await storage.writeText(root.id, "note.txt", "content");
+    const result = await store.remove("erin", { actor: "admin" });
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "user_has_data");
+    assert.ok(store.get("erin"));
+  });
+
+  it("deletes user data when removal chooses delete", async () => {
+    store.create({ name: "frank", password: PASSWORD, roles: ["user"] });
+    const root = storage.root("home-frank");
+    await storage.writeText(root.id, "note.txt", "content");
+    const result = await store.remove("frank", { actor: "admin", dataHandling: "delete" });
+    assert.equal(result.ok, true);
+    assert.equal(result.dataHandling, "delete");
+    assert.equal(store.get("frank"), null);
+  });
+
+  it("refuses removal with an invalid data handling choice", async () => {
+    store.create({ name: "grace", password: PASSWORD, roles: ["user"] });
+    assert.equal(
+      (await store.remove("grace", { actor: "admin", dataHandling: "burn" })).ok,
+      false,
+    );
+    assert.equal(
+      (await store.remove("grace", { actor: "admin", dataHandling: "reassign" })).ok,
+      false,
+    );
+  });
+
+  it("reassigns owned applications and grants on removal", async () => {
+    store.create({ name: "heidi", password: PASSWORD, roles: ["user"] });
+    store.create({ name: "ivan", password: PASSWORD, roles: ["user"] });
+    const root = storage.root("home-heidi");
+    await storage.writeText(root.id, "note.txt", "content");
+    const grant = grantsStoreCreate();
+    grant.create({
+      subject: { type: "user", id: "heidi" },
+      object: { rootId: "system", path: "" },
+      actions: ["read"],
+      mode: "read-only",
+      actor: "admin",
+    });
+    const result = await store.remove("heidi", {
+      actor: "admin",
+      dataHandling: "reassign",
+      reassignTo: "ivan",
+    });
+    assert.equal(result.ok, true);
+    assert.equal(store.get("heidi"), null);
+    // Heidi's grant should be gone (system root cannot be reassigned to ivan's user root).
+    // Revoked grants are retained in the grant file as history, so count only active ones.
+    assert.equal(
+      grant.list({ subject: { type: "user", id: "heidi" }, includeRevoked: false }).length,
+      0,
+    );
+  });
+
+  function grantsStoreCreate() {
+    return createGrantStore({
+      stateDir: homeStateDir,
+      roots: storage.roots(),
+      logger: null,
+      audit: null,
+      appIdentity: null,
+    });
+  }
+});
+
+describe("Stage 7: disabling a user", () => {
+  const PASSWORD = "correct horse battery staple";
+
+  let stateDir;
+  let store;
+  let revoked;
+  let stopped;
+
+  beforeEach(() => {
+    stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "rosd-stage7-disable-"));
+    revoked = [];
+    stopped = [];
+    const sessions = {
+      listForUser: (user) => [{ id: `sess-${user}-1` }, { id: `sess-${user}-2` }],
+      revoke: (id) => {
+        revoked.push(id);
+        return true;
+      },
+    };
+    const apps = {
+      list: () => [
+        { id: "app-a", owner: "mallory", state: "running" },
+        { id: "app-b", owner: "mallory", state: "stopped" },
+        { id: "app-c", owner: "other", state: "running" },
+      ],
+      stop: async ({ id, actor, isAdmin }) => {
+        stopped.push({ id, actor, isAdmin });
+        return { ok: true };
+      },
+    };
+    store = createUserStore({ stateDir, logger: null, sessions, apps });
+    store.create({ name: "mallory", password: PASSWORD, roles: ["user"] });
+    store.create({ name: "other", password: PASSWORD, roles: ["user"] });
+  });
+
+  afterEach(() => {
+    if (stateDir) fs.rmSync(stateDir, { recursive: true, force: true });
+  });
+
+  it("revokes the disabled user's sessions and stops their running apps", async () => {
+    const result = await store.setDisabled("mallory", true, { actor: "admin" });
+    assert.equal(result.ok, true);
+    assert.equal(revoked.length, 2);
+    assert.equal(stopped.length, 1);
+    assert.equal(stopped[0].id, "app-a");
+    assert.equal(stopped[0].actor, "system");
+    assert.equal(stopped[0].isAdmin, true);
+    assert.equal(store.verify("mallory", PASSWORD), false);
+  });
+
+  it("does not touch other users' apps or sessions", async () => {
+    await store.setDisabled("mallory", true, { actor: "admin" });
+    assert.equal(revoked.length, 2);
+    assert.equal(stopped.length, 1);
+    assert.equal(store.verify("other", PASSWORD), true);
+  });
+
+  it("re-enabling restores sign-in", async () => {
+    await store.setDisabled("mallory", true, { actor: "admin" });
+    const result = await store.setDisabled("mallory", false, { actor: "admin" });
+    assert.equal(result.ok, true);
+    assert.equal(store.verify("mallory", PASSWORD), true);
+  });
+
+  it("refuses to disable the last administrator", async () => {
+    store.create({ name: "root", password: PASSWORD, roles: ["admin"] });
+    const disabled = await store.setDisabled("root", true, { actor: "root" });
+    assert.equal(disabled.ok, false);
+    assert.equal(disabled.reason, "last_administrator");
+    // The last administrator can still sign in.
+    assert.equal(store.verify("root", PASSWORD), true);
   });
 });

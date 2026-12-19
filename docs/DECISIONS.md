@@ -1,0 +1,60 @@
+# rOS design decisions
+
+Records date, question, options considered, choice, and reason. One entry per decision. Stages 7-10 are new stages; nothing below is pre-decided except where PLAN.md or the autonomous-developer instructions already fix it.
+
+## Decisions
+
+### 2026-12-19 | Stage boundary placement | Stages 7-10 added as new stages after Stage 6
+- Options: (a) extend existing stage files; (b) add new PLAN.md sections for Stages 7-10.
+- Choice: (b) add new Stage 7-10 sections to PLAN.md.
+- Reason: PLAN.md is the source of truth for implementation order; stages are sequential and each needs its own criteria, implementation record, and review record. No Docker/Podman/OCI work until Stage 0 gate passed (done) — container-adjacent Stage 9 translator work is code-only translation, not execution, so it is allowed.
+
+### 2026-12-19 | Role set for Stage 7 | Three roles: owner, administrator, member
+- Options: two roles (admin/member); three roles (owner/administrator/member); arbitrary role list.
+- Choice: three roles: owner, administrator, member.
+- Reason: The three-role capability matrix is explicit in the Stage 7 spec. "owner" is the bootstrap user (one per system, cannot be removed/demoted); "administrator" can manage users and system operations; "member" owns only their own apps/data.
+
+### 2026-12-19 | Home root auto-creation | Auto-create a per-user storage root on user creation; migrate existing users/static roots
+- Options: (a) auto-create only; (b) migrate only; (c) auto-create plus one-time migration of existing users/static roots.
+- Choice: (c).
+- Reason: Existing users created in Stage 6 lack home roots; a migration pass at startup/user-list time ensures they get one without data loss. Default-deny: a user with no root has no storage access until one exists.
+
+### 2026-12-19 | Data handling on user removal | Preserve-by-default; removal refuses while data exists unless reassigned or explicitly deleted
+- Options: (a) delete all data on removal; (b) preserve all data; (c) refuse unless admin chooses reassign/delete/preserve.
+- Choice: (c).
+- Reason: Default to deny destruction. User removal must not silently destroy data; the administrator explicitly picks reassign (to another owner), delete, or preserve, each recorded in audit.
+
+### 2026-12-19 | Quota enforcement | Per-user quotas are limits, not guarantees; enforced at grant/install/write time
+- Options: (a) hard reservation; (b) limit checked at operation time; (c) no enforcement (report only).
+- Choice: (b).
+- Reason: Hard reservations require a storage allocator that doesn't exist yet. Checking at operation time (write, install, container start) keeps default deny without over-allocating. Report current usage alongside the limit.
+
+### 2026-12-19 | Shared spaces | Explicit grants over a shared root; membership is a grant, not implicit group membership
+- Options: (a) implicit group/shared folder; (b) explicit grants over a shared storage root.
+- Choice: (b).
+- Reason: Grants are the established mechanism (Stage 3/6); reusing them keeps one audit stream and one permission vocabulary. A shared space is a storage root with grants to listed users.
+
+### 2026-12-19 | User visibility boundary | A user sees own apps/grants/tasks/notifications/audit; administrators see all; no cross-user leakage
+- Options: (a) filter in the frontend only; (b) filter at the host API per-caller; (c) both.
+- Choice: (c).
+- Reason: Frontend filtering is UX only; the host API must enforce per-caller visibility so a malicious frontend cannot read another user's records. Audit records name the caller.
+
+### 2026-12-19 | Disabling a user | Stops the user's containers and revokes their sessions; data preserved
+- Options: (a) stop containers only; (b) revoke sessions only; (c) stop containers + revoke sessions + disable sign-in, data preserved.
+- Choice: (c).
+- Reason: Disabling must be an immediate, complete lockdown of the user's runtime presence without destroying their data (consistent with removal preserving data by default).
+
+### 2026-12-19 | Desktop login/user switching | New sign-in form in the Administration window; switching signs out the current session and starts a new one
+- Options: (a) separate login page; (b) sign-in form in the existing Administration window.
+- Choice: (b).
+- Reason: The Administration window already hosts user management and signs in against /api/v1/session; extending it keeps one entry point and reuses the hostclient session lifecycle.
+
+### 2026-12-19 | Role identifiers: code vs decision record | Code uses admin/operator/user; the Stage 7 decision record says owner/administrator/member
+- Options: (a) rename code roles to owner/administrator/member; (b) keep admin/operator/user and record the mismatch.
+- Choice: (b).
+- Reason: PLAN.md's Stage 7 section documents the three implemented roles as administrator, operator, and user, and the Stage 6 code, tests, and permissions already use admin/operator/user. Renaming now would touch ROLES, permission unions, route handlers, and tests across the stage with no behavior change. The three-role matrix and default deny are preserved either way; authorization is by permission vocabulary, not role label. Treated as a known reconciliation gap for the maintainer.
+
+### 2026-12-19 | Container halt on user disable | Implemented in the app manager: list running containers owned by the disabled user and stop them
+- Options: (a) container engine tracks users natively; (b) rOS app manager maps app->owner->container and stops them.
+- Choice: (b).
+- Reason: The container engine has no rOS user concept; the app manager owns the app->user mapping and is the enforcement point.

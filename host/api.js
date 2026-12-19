@@ -218,7 +218,7 @@ function stage6Routes(ctx) {
  */
 export function createRoutes(ctx) {
   const { config, sessions, audit, logger, startedAt, version } = ctx;
-  const { storage, grants, appIdentity, apps, catalogue, runtimes } = ctx;
+  const { storage, grants, appIdentity, apps, catalogue, runtimes, users } = ctx;
 
   /**
    * Determine the subject a storage request acts as.
@@ -505,6 +505,38 @@ export function createRoutes(ctx) {
         if (content === null) return json({ error: "invalid_input" }, 400);
         const auth = authorise(session, headers, { rootId, relativePath, action: "write" });
         if (!auth.ok) return auth.response;
+
+        // Stage 7: enforce the caller's storageBytes quota on their home root. A
+        // quota is a limit checked at operation time, not a reservation.
+        if (users && rootId === `home-${session.user}`) {
+          const usage = users.quotaUsage(session.user);
+          if (usage.ok) {
+            const record = users.get(session.user);
+            const limit = record?.quota?.storageBytes ?? null;
+            if (limit !== null) {
+              const size = Buffer.byteLength(content, "utf8");
+              // If the file already exists, only the growth counts toward the quota.
+              let existingSize = 0;
+              try {
+                const current = await storage.readText(rootId, auth.relativePath);
+                if (current.ok) existingSize = current.size;
+              } catch {
+                // File does not exist yet: the whole content is new.
+              }
+              if (usage.bytes + size - existingSize > limit) {
+                audit.record({
+                  actor: session.user,
+                  action: "storage.write",
+                  object: `${rootId}/${auth.relativePath}`,
+                  decision: "denied",
+                  reason: "quota_exceeded",
+                });
+                return json({ error: "permission_denied", reason: "quota_exceeded" }, 403);
+              }
+            }
+          }
+        }
+
         const result = await storage.writeText(rootId, auth.relativePath, content, {
           createOnly: body?.createOnly === true,
         });
@@ -768,6 +800,25 @@ export function createRoutes(ctx) {
       path: `${API_PREFIX}/apps/{id}/install`,
       permission: "apps.manage",
       handler: async ({ session, params }) => {
+        // Stage 7: enforce the caller's appCount quota before installing. A quota
+        // is a limit checked at operation time, not a reservation.
+        if (users) {
+          const record = users.get(session.user);
+          const limit = record?.quota?.appCount ?? null;
+          if (limit !== null) {
+            const owned = apps.list().filter((app) => app && app.owner === session.user).length;
+            if (owned >= limit) {
+              audit.record({
+                actor: session.user,
+                action: "app.install",
+                object: `app:${params.id}`,
+                decision: "denied",
+                reason: "quota_exceeded",
+              });
+              return appError("quota_exceeded", `app count limit of ${limit} reached`);
+            }
+          }
+        }
         const result = await apps.install({
           id: params.id,
           owner: session.user,

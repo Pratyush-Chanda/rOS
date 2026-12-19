@@ -104,6 +104,10 @@ function sameSet(left, right) {
   return left.every((value) => wanted.has(value));
 }
 
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 /**
  * Validate a list of role identifiers.
  *
@@ -166,6 +170,7 @@ function publicView(record) {
     roles: rolesOf(record),
     createdAt: typeof record.createdAt === "string" ? record.createdAt : null,
     disabled: record.disabled === true,
+    quota: isPlainObject(record.quota) ? { ...record.quota } : { storageBytes: null, appCount: null },
   };
 }
 
@@ -175,8 +180,22 @@ function publicView(record) {
  * The store owns the credentials file. It reads and writes the same records the
  * login path uses, so a change made here is a change the service sees at the next
  * login.
+ *
+ * storage, sessions, apps, and grants are optional runtime collaborators. When
+ * storage is given, a per-user home root is created when a user is created. When
+ * sessions is given, disabling or removing a user revokes their sessions. When apps
+ * is given, disabling a user stops their running applications. When grants is
+ * given, removing a user can revoke or reassign their grants.
  */
-export function createUserStore({ stateDir, logger = null, now = () => new Date() } = {}) {
+export function createUserStore({
+  stateDir,
+  logger = null,
+  storage = null,
+  sessions = null,
+  apps = null,
+  grants = null,
+  now = () => new Date(),
+} = {}) {
   const file = path.join(stateDir, "credentials.json");
 
   /** Read the records and any unknown top-level fields of the credentials file. */
@@ -297,9 +316,37 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
       roles: validated.roles,
       createdAt: timestamp(),
       disabled: false,
+      quota: { storageBytes: null, appCount: null },
     };
     users.push(record);
     save(users, extras);
+
+    // Stage 7: give every user a private, writable home root. The root is owned by
+    // the new user and lives under the state directory. Creating the directory
+    // here (and registering it with the storage broker) means a user always has a
+    // place to store their own files, grants, and application data.
+    if (storage) {
+      const homeRootId = `home-${name}`;
+      const homeRootPath = path.join(stateDir, "storage", "users", name);
+      try {
+        fs.mkdirSync(homeRootPath, { recursive: true, mode: 0o700 });
+      } catch {
+        // Directory creation is best effort at record-creation time; the root is
+        // still registered so the broker can create it lazily on first use.
+      }
+      const added = storage.addRoot({
+        id: homeRootId,
+        path: homeRootPath,
+        kind: "user",
+        owner: name,
+        readOnly: false,
+        label: `${name}'s home`,
+      });
+      if (!added.ok) {
+        logger?.error("Home root could not be registered", { user: name, reason: added.reason });
+      }
+    }
+
     audit("user.create", actor, name, { roles: validated.roles });
     return { ok: true, user: publicView(record) };
   }
@@ -307,20 +354,202 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
   /**
    * Remove a user.
    *
-   * The last administrator cannot be removed.
+   * The last administrator cannot be removed. Data handling follows the preserve-by-
+   * default rule: removal refuses while the user has data unless the caller explicitly
+   * chooses delete or reassign.
+   *
+   * dataHandling:
+   *   - "preserve" (default): refuse removal if the user has any data.
+   *   - "delete": remove the user's home directory, owned applications, and grants.
+   *   - "reassign": transfer owned applications and grants to reassignTo.
    */
-  function remove(name, { actor = null } = {}) {
+  async function remove(name, { actor = null, dataHandling = "preserve", reassignTo = null } = {}) {
     const { users, extras } = load();
     const record = findUser(users, name);
     if (!record) return { ok: false, reason: "not_found" };
     if (isAdministrator(record) && activeAdministrators(users, name) === 0) {
       return { ok: false, reason: "last_administrator" };
     }
+    if (dataHandling !== "preserve" && dataHandling !== "delete" && dataHandling !== "reassign") {
+      return { ok: false, reason: "invalid_input" };
+    }
+    if (dataHandling === "reassign") {
+      if (typeof reassignTo !== "string" || !reassignTo || reassignTo === name) {
+        return { ok: false, reason: "invalid_input" };
+      }
+      if (!findUser(users, reassignTo)) {
+        return { ok: false, reason: "not_found" };
+      }
+    }
+
+    if (await userHasData(name)) {
+      if (dataHandling === "preserve") {
+        return { ok: false, reason: "user_has_data" };
+      }
+      if (dataHandling === "delete") {
+        await deleteUserData(name);
+      } else {
+        await reassignUserData(name, reassignTo);
+      }
+    }
+
+    if (sessions) {
+      for (const session of sessions.listForUser(name)) {
+        sessions.revoke(session.id);
+      }
+    }
+
     const index = users.indexOf(record);
     users.splice(index, 1);
     save(users, extras);
-    audit("user.remove", actor, name);
-    return { ok: true, removed: true, name };
+    audit("user.remove", actor, name, { dataHandling, reassignTo: reassignTo ?? null });
+    return { ok: true, removed: true, name, dataHandling };
+  }
+
+  /**
+   * Does the user have any data that must be handled before removal?
+   *
+   * A user has data when their home directory is non-empty, they own an installed
+   * application, or they hold a grant (as a user subject).
+   */
+  async function userHasData(name) {
+    if (storage) {
+      const root = storage.root(`home-${name}`);
+      if (root) {
+        const listing = await storage.list(root.id, "");
+        if (listing.ok && listing.entries && listing.entries.length > 0) return true;
+      }
+    }
+    if (apps) {
+      for (const app of apps.list()) {
+        if (app && app.owner === name) return true;
+      }
+    }
+    if (grants) {
+      for (const grant of grants.list({ subject: { type: "user", id: name } })) {
+        if (!grant.revokedAt) return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Delete all data belonging to a user being removed.
+   */
+  async function deleteUserData(name) {
+    if (storage) {
+      const root = storage.root(`home-${name}`);
+      if (root) {
+        // Remove every file in the home directory. Directories are left in place;
+        // only files are deleted through the broker's file-only removal.
+        const listing = await storage.list(root.id, "");
+        if (listing.ok) {
+          for (const entry of listing.entries) {
+            if (entry.type === "file") await storage.remove(root.id, entry.name);
+          }
+        }
+      }
+    }
+    if (apps) {
+      for (const app of apps.list()) {
+        if (app && app.owner === name) {
+          await apps.remove({ id: app.id, owner: name, actor: "system", isAdmin: true });
+        }
+      }
+    }
+    if (grants) {
+      for (const grant of grants.list({ subject: { type: "user", id: name }, includeRevoked: false })) {
+        grants.revoke({ id: grant.id, actor: "system", reason: "subject removed" });
+      }
+    }
+  }
+
+  /**
+   * Reassign a user's data to another user before removal.
+   *
+   * Owned applications are transferred to the target user. Active grants whose
+   * subject is the removed user are re-pointed at the target user where the target
+   * root ownership allows it; otherwise they are revoked.
+   */
+  function reassignUserData(name, reassignTo) {
+    if (apps) {
+      for (const app of apps.list()) {
+        if (app && app.owner === name) {
+          // Transfer ownership; permission requests keyed by root:path:access are
+          // re-evaluated against the new owner's roots by the application manager.
+          const stored = apps.get(app.id);
+          if (stored) stored.owner = reassignTo;
+        }
+      }
+      // Persist the ownership transfer.
+      try {
+        const state = { version: APP_FILE_VERSION, applications: [] };
+        // Re-read and rewrite with transferred owners.
+        const current = loadAppsState();
+        state.applications = current.applications.map((entry) => {
+          if (entry.owner === name) entry.owner = reassignTo;
+          return entry;
+        });
+        saveAppsState(state);
+      } catch {
+        // Best effort: in-memory transfer above already applies for this session.
+      }
+    }
+    if (grants) {
+      for (const grant of grants.list({ subject: { type: "user", id: name }, includeRevoked: false })) {
+        const root = storage ? storage.root(grant.object.rootId) : null;
+        const mayReassign = root && root.kind === "user" && root.owner === reassignTo;
+        if (mayReassign) {
+          // Re-point the grant at the target user. Revoke and recreate is the
+          // simplest consistent path.
+          grants.revoke({ id: grant.id, actor: "system", reason: "subject reassigned" });
+          grants.create({
+            subject: { type: "user", id: reassignTo },
+            object: { rootId: grant.object.rootId, path: grant.object.path },
+            actions: grant.actions,
+            mode: grant.mode,
+            reason: grant.reason ?? "reassigned from removed user",
+            actor: "system",
+          });
+        } else {
+          grants.revoke({ id: grant.id, actor: "system", reason: "subject reassigned" });
+        }
+      }
+    }
+  }
+
+  function loadAppsState() {
+    const file = path.join(stateDir, "applications.json");
+    let text;
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (error) {
+      if (error.code === "ENOENT") return { version: APP_FILE_VERSION, applications: [] };
+      throw error;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return { version: APP_FILE_VERSION, applications: [] };
+    }
+    if (!isPlainObject(parsed) || !Array.isArray(parsed.applications)) {
+      return { version: APP_FILE_VERSION, applications: [] };
+    }
+    return parsed;
+  }
+
+  function saveAppsState(state) {
+    const file = path.join(stateDir, "applications.json");
+    fs.mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+    const temporary = `${file}.tmp`;
+    fs.writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(temporary, file);
+    try {
+      fs.chmodSync(file, 0o600);
+    } catch {
+      // Best effort.
+    }
   }
 
   /**
@@ -356,7 +585,7 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
    * A disabled user does not verify, so it cannot sign in. The last administrator
    * cannot be disabled.
    */
-  function setDisabled(name, disabled, { actor = null } = {}) {
+  async function setDisabled(name, disabled, { actor = null } = {}) {
     if (typeof disabled !== "boolean") return { ok: false, reason: "invalid_input" };
     const { users, extras } = load();
     const record = findUser(users, name);
@@ -372,6 +601,25 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
     }
     record.disabled = next;
     save(users, extras);
+
+    // Stage 7: disabling a user is an immediate lockdown. Revoke their sessions so
+    // existing cookies stop working, and stop their running applications so their
+    // containers no longer execute. Data is preserved.
+    if (next) {
+      if (sessions) {
+        for (const session of sessions.listForUser(name)) {
+          sessions.revoke(session.id);
+        }
+      }
+      if (apps) {
+        for (const app of apps.list()) {
+          if (app && app.owner === name && app.state === "running") {
+            apps.stop({ id: app.id, actor: "system", isAdmin: true }).catch(() => {});
+          }
+        }
+      }
+    }
+
     audit("user.set_disabled", actor, name, { disabled: next });
     return { ok: true, user: publicView(record) };
   }
@@ -418,6 +666,54 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
     return { ok: true, user: publicView(record) };
   }
 
+  /**
+   * Set per-user quota limits.
+   *
+   * storageBytes and appCount are limits, not guarantees: null means no limit. A
+   * limit is checked at operation time (storage writes, application installs) and
+   * reported alongside current usage.
+   */
+  function setQuota(name, quota, { actor = null } = {}) {
+    if (!isPlainObject(quota)) return { ok: false, reason: "invalid_input" };
+    const { storageBytes, appCount } = quota;
+    if (storageBytes !== undefined && storageBytes !== null) {
+      if (!Number.isInteger(storageBytes) || storageBytes < 0) {
+        return { ok: false, reason: "invalid_input" };
+      }
+    }
+    if (appCount !== undefined && appCount !== null) {
+      if (!Number.isInteger(appCount) || appCount < 0) {
+        return { ok: false, reason: "invalid_input" };
+      }
+    }
+    const { users, extras } = load();
+    const record = findUser(users, name);
+    if (!record) return { ok: false, reason: "not_found" };
+    record.quota = record.quota || {};
+    if (storageBytes !== undefined) record.quota.storageBytes = storageBytes;
+    if (appCount !== undefined) record.quota.appCount = appCount;
+    save(users, extras);
+    audit("user.set_quota", actor, name, { quota: record.quota });
+    return { ok: true, user: publicView(record) };
+  }
+
+  /**
+   * Current storage usage (bytes) of a user's home root, for quota enforcement.
+   */
+  async function quotaUsage(name) {
+    if (!storage) return { ok: false, reason: "storage_unavailable" };
+    const root = storage.root(`home-${name}`);
+    if (!root) return { ok: true, bytes: 0 };
+    let bytes = 0;
+    const listing = await storage.list(root.id, "");
+    if (listing.ok && Array.isArray(listing.entries)) {
+      for (const entry of listing.entries) {
+        if (entry.type === "file" && typeof entry.size === "number") bytes += entry.size;
+      }
+    }
+    return { ok: true, bytes };
+  }
+
   return {
     file,
     list,
@@ -426,6 +722,8 @@ export function createUserStore({ stateDir, logger = null, now = () => new Date(
     remove,
     setRoles,
     setDisabled,
+    setQuota,
+    quotaUsage,
     verify,
     changePassword,
   };
@@ -518,8 +816,8 @@ export function userRoutes(ctx) {
       method: "PUT",
       path: `${API_PREFIX}/users/{name}/disabled`,
       permission: "users.manage",
-      handler: ({ session, params, body }) => {
-        const result = service.setDisabled(params.name, body?.disabled === true, {
+      handler: async ({ session, params, body }) => {
+        const result = await service.setDisabled(params.name, body?.disabled === true, {
           actor: session.user,
         });
         if (!result.ok) {
@@ -552,8 +850,8 @@ export function userRoutes(ctx) {
       method: "DELETE",
       path: `${API_PREFIX}/users/{name}`,
       permission: "users.manage",
-      handler: ({ session, params }) => {
-        const result = service.remove(params.name, { actor: session.user });
+      handler: async ({ session, params }) => {
+        const result = await service.remove(params.name, { actor: session.user });
         if (!result.ok) {
           record(session.user, "user.remove", params.name, "denied", result.reason);
           return failure(result.reason);

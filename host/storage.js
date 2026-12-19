@@ -15,6 +15,8 @@ import path from "node:path";
 /** Characters that are never allowed in a request path. */
 const FORBIDDEN = /[\u0000-\u001f\u007f]/;
 
+const ROOT_KINDS = ["system", "user", "app"];
+
 /**
  * Canonicalise a relative path inside a root.
  *
@@ -42,6 +44,10 @@ export function canonicalisePath(input) {
 function isInside(root, candidate) {
   if (candidate === root) return true;
   return candidate.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+}
+
+function isPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 /**
@@ -341,9 +347,57 @@ export function createStorage({ roots = [], logger = null } = {}) {
     return { ok: true, root: resolved.root, path: resolved.relative };
   }
 
+  /**
+   * Register a new storage root at runtime.
+   *
+   * Used for per-user home roots created after the service has started. The root
+   * is validated the same way as configured roots: absolute path, kind/owner rules,
+   * and system roots forced read-only. Returns { ok: true, root } or
+   * { ok: false, reason }.
+   */
+  function addRoot(raw) {
+    if (!isPlainObject(raw)) return { ok: false, reason: "invalid_root" };
+    if (typeof raw.path !== "string" || !path.isAbsolute(raw.path)) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    const kind = raw.kind ?? "system";
+    if (!ROOT_KINDS.includes(kind)) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    const owner = typeof raw.owner === "string" && raw.owner ? raw.owner : null;
+    if ((kind === "user" || kind === "app") && !owner) {
+      return { ok: false, reason: "invalid_root" };
+    }
+    if (kind === "system") {
+      const root = {
+        id: typeof raw.id === "string" && raw.id ? raw.id : `root-${roots.length}`,
+        path: path.resolve(raw.path),
+        readOnly: true,
+        kind,
+        owner,
+        label: typeof raw.label === "string" ? raw.label : raw.id ?? `root-${roots.length}`,
+      };
+      roots.push(root);
+      byId.set(root.id, root);
+      return { ok: true, root };
+    }
+    const root = {
+      id: typeof raw.id === "string" && raw.id ? raw.id : `root-${roots.length}`,
+      path: path.resolve(raw.path),
+      readOnly: raw.readOnly === true,
+      kind,
+      owner,
+      label: typeof raw.label === "string" ? raw.label : raw.id ?? `root-${roots.length}`,
+    };
+    roots.push(root);
+    byId.set(root.id, root);
+    return { ok: true, root };
+  }
+
   return {
     roots: () => roots.map((root) => ({ ...root })),
     root: (rootId) => byId.get(rootId) ?? null,
+    addRoot,
     resolve,
     list,
     readText,

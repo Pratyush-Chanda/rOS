@@ -324,19 +324,23 @@ pre-migration snapshot.
 
 ## 7. Not implemented yet
 
-The following do not exist in the current repository:
+The `rosd` service exists under `host/` and serves `/api/v1` over loopback only,
+unprivileged, with zero npm dependencies. What remains unimplemented:
 
-- The `rosd` service, its `host/` directory, and its `/api/v1` API.
-- Any configuration file, configuration schema, or secret file.
-- Any systemd unit, packaging, install script, or supervisor configuration.
-- Any log directory, log rotation setup, or audit stream.
-- Any state directory, state versioning, or migration tooling.
-- Any remote access path: no SSH tunnel instructions, no reverse-proxy
-  configuration, no VPN integration, and no network exposure of the service.
-- Any enforcement of the CORS allowlist, since there is no service to enforce
-  it.
+- Container execution against a live engine. The Stage 5 container adapter exists
+  but is disabled by default (`runtimes.oci.enabled`), and its path has never been
+  run against a live Podman or Docker daemon.
+- Signed application distribution or publisher verification. Catalogue manifests
+  and repository sources are not signed, and a digest pins content rather than
+  proving provenance.
+- Remote access beyond an operator-installed reverse proxy. The Stage 6 remote
+  track produces proxy configuration as text; there is no SSH tunnel, no VPN
+  integration, and the service still binds to loopback only.
+- Host operating system updates and host service self-updates. The Stage 6 update
+  track updates application images only.
+- Systemd units, packaging, install scripts, or supervisor configuration.
+- Log rotation. Logs and the append-only audit stream live under the state
+  directory; rotation is the operator's responsibility.
 
-The current repository remains a browser desktop prototype. It has no root
-package manifest, no build step, no install script, and no CI. Until the
-Stage 2 implementation exists and has been verified, this document describes
-intent rather than behaviour, and it is not a security certification.
+Until the remaining stages are implemented and verified, this document describes
+intent and behaviour as implemented, and it is not a security certification.
