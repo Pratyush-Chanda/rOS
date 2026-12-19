@@ -234,7 +234,7 @@ describe("backups", () => {
     const service = makeService();
     const backup = await service.backup("user", { actor: "tester" });
     assert.equal(backup.ok, true);
-    const list = await service.list();
+    const list = await service.list({ actor: "tester" });
     assert.ok(Array.isArray(list));
     assert.ok(list.some((entry) => entry.id === backup.backup.id));
     const listed = list.find((entry) => entry.id === backup.backup.id);
@@ -243,7 +243,7 @@ describe("backups", () => {
     assert.equal(typeof listed.fileCount, "number");
     assert.equal(typeof listed.byteCount, "number");
 
-    const one = await service.get(backup.backup.id);
+    const one = await service.get(backup.backup.id, { actor: "tester" });
     assert.equal(one.id, backup.backup.id);
     assert.equal(one.rootId, "user");
     assert.equal(service.get("no-such-backup"), null);
@@ -306,7 +306,9 @@ describe("backups", () => {
     assert.equal(JSON.stringify(created.body).includes(workspace), false);
 
     const list = routes.find((route) => route.method === "GET" && route.path === "/api/v1/backups");
-    const listed = await list.handler({});
+    const listed = await list.handler({
+      session: { user: "tester", permissions: [] },
+    });
     assert.equal(JSON.stringify(listed.body).includes(workspace), false);
     fs.rmSync(path.join(rootDir, "route.txt"));
   });

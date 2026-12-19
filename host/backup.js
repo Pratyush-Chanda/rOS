@@ -304,6 +304,7 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
     }
     return {
       id,
+      actor: typeof manifest.actor === "string" ? manifest.actor : null,
       rootId: typeof manifest.rootId === "string" ? manifest.rootId : null,
       createdAt: typeof manifest.createdAt === "string" ? manifest.createdAt : null,
       fileCount,
@@ -422,7 +423,7 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
           byteCount += read.data.length;
         }
         files.sort((left, right) => left.path.localeCompare(right.path));
-        const manifest = { version: MANIFEST_VERSION, rootId, createdAt, files };
+        const manifest = { version: MANIFEST_VERSION, rootId, createdAt, actor, files };
         const manifestPath = path.join(directory, "manifest.json");
         await fsp.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
         await fsp.chmod(manifestPath, 0o600);
@@ -570,7 +571,7 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
      * The list is read from the backup directory itself, so a backup that was copied
      * in by hand still appears.
      */
-    list() {
+    list({ actor = null, isAdmin = false } = {}) {
       let entries;
       try {
         entries = fs.readdirSync(backupsDir, { withFileTypes: true });
@@ -578,6 +579,7 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
         return [];
       }
       const backups = [];
+      const filterByActor = actor !== null;
       for (const entry of entries) {
         if (!entry.isDirectory()) continue;
         if (!validId(entry.name)) continue;
@@ -590,6 +592,9 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
           continue;
         }
         if (!manifest || typeof manifest !== "object") continue;
+        // Non-administrators only see backups they created, when an actor is named.
+        // Called with no arguments, every backup is listed (backward compatible).
+        if (!isAdmin && filterByActor && manifest.actor !== actor) continue;
         backups.push(metadataOf(entry.name, manifest));
       }
       backups.sort((left, right) => {
@@ -601,7 +606,7 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
     },
 
     /** The metadata of one backup, or null. */
-    get(id) {
+    get(id, { actor = null, isAdmin = false } = {}) {
       const directory = directoryFor(id);
       if (!directory) return null;
       let manifest;
@@ -611,6 +616,8 @@ export function createBackupService({ stateDir, storage, logger = null, now = ()
         return null;
       }
       if (!manifest || typeof manifest !== "object") return null;
+      // Non-administrators only see backups they created, when an actor is named.
+      if (!isAdmin && actor !== null && manifest.actor !== actor) return null;
       return metadataOf(id, manifest);
     },
 
@@ -710,7 +717,15 @@ export function backupRoutes(ctx) {
       method: "GET",
       path: `${API_PREFIX}/backups`,
       permission: "backups.manage",
-      handler: () => json({ backups: service.list() }),
+      handler: ({ session }) => {
+        const isAdmin =
+          session && Array.isArray(session.permissions)
+            ? session.permissions.includes("system.admin")
+            : false;
+        return json({
+          backups: service.list({ actor: session ? session.user : null, isAdmin }),
+        });
+      },
     },
     {
       method: "POST",
@@ -729,8 +744,15 @@ export function backupRoutes(ctx) {
       method: "GET",
       path: `${API_PREFIX}/backups/{id}`,
       permission: "backups.manage",
-      handler: async ({ params }) => {
-        const backup = await service.get(params.id);
+      handler: async ({ session, params }) => {
+        const isAdmin =
+          session && Array.isArray(session.permissions)
+            ? session.permissions.includes("system.admin")
+            : false;
+        const backup = await service.get(params.id, {
+          actor: session ? session.user : null,
+          isAdmin,
+        });
         if (!backup) return failure("not_found");
         return json({ backup });
       },
