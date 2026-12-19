@@ -137,8 +137,6 @@ The following platform capabilities are not currently present:
   the proxy is the operator's.)
 - Host operating system updates and host service self-update. (Stage 6 updates the
   application images, not the host.)
-- Administrative user interface for the Stage 6 features. (The features are exposed
-  through the host API; the browser desktop was not changed in Stage 6.)
 
 ## Deferred
 
@@ -636,6 +634,24 @@ Run against the current checkout with Node.js v22:
   fails with `MODULE_NOT_FOUND` on this Node version, which is an argument quirk
   rather than a test failure.
 
+### Administration UI verification
+
+The Administration window is browser-side code at `lib/desktop/administration.js`.
+It is loaded as a userspace module (`etc/modules.json`, before `panel`) and registers
+itself as the `administration` app. Verified:
+
+- `node --check lib/desktop/administration.js` — parses without error.
+- All eight Stage 6 tracks have a tab: Users & roles, Tasks & notifications,
+  Devices, Updates & recovery, Backups, Repository, Remote access, Import & export.
+- Every untrusted value from the host service is rendered as `textContent`; the
+  module never uses `innerHTML`. A tab whose permission the caller does not hold
+  shows an error instead of invented data.
+- A sign-in form authenticates against `/api/v1/session`; the password is used for
+  the request only and is dropped from the field afterwards. The CSRF token and
+  session stay in module memory only, never in `localStorage`.
+- A refresh button and a 15-second poll refresh the current tab; both stop when
+  the window closes (`ros:window:closed`).
+
 Defects found and fixed during this stage. All were found by running the new code:
 
 - The portability export carried a `version` key that the import side did not accept,
@@ -684,9 +700,6 @@ was first committed, and were fixed in the same stage:
 
 Known limitations at the end of Stage 6. These are recorded rather than glossed over:
 
-- **No administrative user interface.** Stage 6 changed no browser code. The eight
-  features are reachable through the host API only, and the desktop was not changed
-  to present them.
 - **The device policy decides and records; it does not hand out a device.** There is
   no path yet from an approved device policy to an open device file descriptor in an
   application runtime.

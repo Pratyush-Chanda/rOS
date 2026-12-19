@@ -36,12 +36,38 @@ const APP_ENDPOINTS = Object.freeze({
   apps: "/api/v1/apps",
 });
 
+/**
+ * Endpoints used by the administration window (the Stage 6 platform features).
+ * They are not polled by default; the window asks for the one it needs.
+ */
+const ADMIN_ENDPOINTS = Object.freeze({
+  roles: "/api/v1/roles",
+  users: "/api/v1/users",
+  tasks: "/api/v1/tasks",
+  notifications: "/api/v1/notifications",
+  monitor: "/api/v1/monitor",
+  devices: "/api/v1/devices",
+  devicePolicies: "/api/v1/devices/policies",
+  deviceHistory: "/api/v1/devices/history",
+  updates: "/api/v1/updates",
+  updateJournal: "/api/v1/updates/journal",
+  updateRecovery: "/api/v1/updates/recovery",
+  backups: "/api/v1/backups",
+  repositorySources: "/api/v1/repository/sources",
+  repositoryEntries: "/api/v1/repository/entries",
+  repositoryHistory: "/api/v1/repository/history",
+  remote: "/api/v1/remote",
+  remoteReadiness: "/api/v1/remote/readiness",
+  portabilityImports: "/api/v1/portability/imports",
+});
+
 
 ros.hostclient = {
   STATE,
   endpoints: ENDPOINTS,
   permissionEndpoints: PERMISSION_ENDPOINTS,
   appEndpoints: APP_ENDPOINTS,
+  adminEndpoints: ADMIN_ENDPOINTS,
 
   _baseUrl: DEFAULT_BASE_URL,
   _origin: DEFAULT_ORIGIN,
@@ -248,7 +274,12 @@ ros.hostclient = {
    * service when the request failed.
    */
   async request(target, { method = "GET", body = null, appId = undefined } = {}) {
-    const path = ENDPOINTS[target] ?? PERMISSION_ENDPOINTS[target] ?? APP_ENDPOINTS[target] ?? target;
+    const path =
+      ENDPOINTS[target] ??
+      PERMISSION_ENDPOINTS[target] ??
+      APP_ENDPOINTS[target] ??
+      ADMIN_ENDPOINTS[target] ??
+      target;
     const headers = { Origin: this._origin };
     if (body !== null) headers["Content-Type"] = "application/json";
     if (method !== "GET" && method !== "HEAD" && this._csrfToken) {
@@ -378,6 +409,398 @@ ros.hostclient = {
     return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/permissions`, {
       method: "POST",
       body: { decisions: Array.isArray(decisions) ? decisions : [] },
+    });
+  },
+
+  // --- Stage 6: the platform features --------------------------------------------
+
+  // Users and roles.
+
+  /** The roles the service knows. */
+  async listRoles() {
+    return this.request(ADMIN_ENDPOINTS.roles);
+  },
+
+  /** The user accounts. */
+  async listUsers() {
+    return this.request(ADMIN_ENDPOINTS.users);
+  },
+
+  /** Create one user account. */
+  async createUser({ name, password, roles } = {}) {
+    return this.request(ADMIN_ENDPOINTS.users, {
+      method: "POST",
+      body: {
+        name: String(name ?? ""),
+        password: String(password ?? ""),
+        roles: Array.isArray(roles) ? roles.map((role) => String(role)) : [],
+      },
+    });
+  },
+
+  /** Replace the roles of one account. */
+  async setUserRoles(name, roles) {
+    return this.request(`${ADMIN_ENDPOINTS.users}/${encodeURIComponent(String(name ?? ""))}/roles`, {
+      method: "PUT",
+      body: { roles: Array.isArray(roles) ? roles.map((role) => String(role)) : [] },
+    });
+  },
+
+  /** Enable or disable one account. */
+  async setUserDisabled(name, disabled) {
+    return this.request(`${ADMIN_ENDPOINTS.users}/${encodeURIComponent(String(name ?? ""))}/disabled`, {
+      method: "PUT",
+      body: { disabled: disabled === true },
+    });
+  },
+
+  /** Change the password of one account. */
+  async changeUserPassword(name, currentPassword, newPassword) {
+    return this.request(`${ADMIN_ENDPOINTS.users}/${encodeURIComponent(String(name ?? ""))}/password`, {
+      method: "PUT",
+      body: { currentPassword: String(currentPassword ?? ""), newPassword: String(newPassword ?? "") },
+    });
+  },
+
+  /** Remove one account. */
+  async removeUser(name) {
+    return this.request(`${ADMIN_ENDPOINTS.users}/${encodeURIComponent(String(name ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Tasks, notifications and monitoring.
+
+  /** The scheduled tasks the caller may see. */
+  async listTasks() {
+    return this.request(ADMIN_ENDPOINTS.tasks);
+  },
+
+  /** Create one scheduled task. */
+  async createTask({ id, action, intervalMinutes, target, enabled } = {}) {
+    const body = {
+      id: String(id ?? ""),
+      action: String(action ?? ""),
+      intervalMinutes: Number(intervalMinutes),
+    };
+    if (target !== undefined && target !== null && String(target) !== "") body.target = String(target);
+    if (enabled !== undefined) body.enabled = enabled === true;
+    return this.request(ADMIN_ENDPOINTS.tasks, { method: "POST", body });
+  },
+
+  /** Enable or disable one task. */
+  async setTaskEnabled(id, enabled) {
+    return this.request(`${ADMIN_ENDPOINTS.tasks}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "PATCH",
+      body: { enabled: enabled === true },
+    });
+  },
+
+  /** Run one task now. */
+  async runTask(id) {
+    return this.request(`${ADMIN_ENDPOINTS.tasks}/${encodeURIComponent(String(id ?? ""))}/run`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** The run history of one task. */
+  async taskHistory(id) {
+    return this.request(`${ADMIN_ENDPOINTS.tasks}/${encodeURIComponent(String(id ?? ""))}/history`);
+  },
+
+  /** Remove one task. */
+  async removeTask(id) {
+    return this.request(`${ADMIN_ENDPOINTS.tasks}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  /** The notifications of the signed-in user. */
+  async listNotifications() {
+    return this.request(ADMIN_ENDPOINTS.notifications);
+  },
+
+  /** Dismiss one notification. */
+  async dismissNotification(id) {
+    return this.request(`${ADMIN_ENDPOINTS.notifications}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  /** The service monitoring report. */
+  async monitor() {
+    return this.request(ADMIN_ENDPOINTS.monitor);
+  },
+
+  // Devices.
+
+  /** The declared devices. */
+  async listDevices() {
+    return this.request(ADMIN_ENDPOINTS.devices);
+  },
+
+  /** The device access policies the caller may see. */
+  async listDevicePolicies() {
+    return this.request(ADMIN_ENDPOINTS.devicePolicies);
+  },
+
+  /** Request one device access policy. */
+  async createDevicePolicy({ deviceId, subject, mode, actions } = {}) {
+    const body = {
+      deviceId: String(deviceId ?? ""),
+      mode: String(mode ?? "read-only"),
+      actions: Array.isArray(actions) ? actions.map((action) => String(action)) : ["read"],
+    };
+    if (subject && typeof subject === "object") {
+      body.subject = { type: String(subject.type ?? "user"), id: String(subject.id ?? "") };
+    }
+    return this.request(ADMIN_ENDPOINTS.devicePolicies, { method: "POST", body });
+  },
+
+  /** Approve or deny one device access policy. */
+  async decideDevicePolicy(id, decision, reason = null) {
+    const body = { decision: String(decision ?? "") };
+    if (reason) body.reason = String(reason);
+    return this.request(
+      `${ADMIN_ENDPOINTS.devicePolicies}/${encodeURIComponent(String(id ?? ""))}/decision`,
+      { method: "POST", body },
+    );
+  },
+
+  /** Revoke one device access policy. */
+  async revokeDevicePolicy(id, reason = null) {
+    const body = {};
+    if (reason) body.reason = String(reason);
+    return this.request(`${ADMIN_ENDPOINTS.devicePolicies}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
+      body,
+    });
+  },
+
+  /** The device access history the caller may see. */
+  async listDeviceHistory() {
+    return this.request(ADMIN_ENDPOINTS.deviceHistory);
+  },
+
+  // Updates and recovery.
+
+  /** The component update state. */
+  async listUpdates() {
+    return this.request(ADMIN_ENDPOINTS.updates);
+  },
+
+  /** The update journal, oldest first. */
+  async updateJournal() {
+    return this.request(ADMIN_ENDPOINTS.updateJournal);
+  },
+
+  /** Ask the service to look for updates. */
+  async checkUpdates() {
+    return this.request(`${ADMIN_ENDPOINTS.updates}/check`, { method: "POST", body: {} });
+  },
+
+  /** Apply the staged update. */
+  async applyUpdate() {
+    return this.request(`${ADMIN_ENDPOINTS.updates}/apply`, { method: "POST", body: {} });
+  },
+
+  /** Roll the last applied update back. */
+  async rollbackUpdate() {
+    return this.request(`${ADMIN_ENDPOINTS.updates}/rollback`, { method: "POST", body: {} });
+  },
+
+  /** The recovery points that can be restored. */
+  async listRecoveryPoints() {
+    return this.request(ADMIN_ENDPOINTS.updateRecovery);
+  },
+
+  /** Restore one recovery point. */
+  async restoreRecoveryPoint(id) {
+    return this.request(
+      `${ADMIN_ENDPOINTS.updateRecovery}/${encodeURIComponent(String(id ?? ""))}/restore`,
+      { method: "POST", body: {} },
+    );
+  },
+
+  // Backups.
+
+  /** The stored backups. */
+  async listBackups() {
+    return this.request(ADMIN_ENDPOINTS.backups);
+  },
+
+  /** Take a new backup of one storage root. */
+  async createBackup(rootId) {
+    return this.request(ADMIN_ENDPOINTS.backups, {
+      method: "POST",
+      body: { rootId: String(rootId ?? "") },
+    });
+  },
+
+  /** Verify the contents of one backup. */
+  async verifyBackup(id) {
+    return this.request(`${ADMIN_ENDPOINTS.backups}/${encodeURIComponent(String(id ?? ""))}/verify`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  /** Restore one backup over its root. */
+  async restoreBackup(id, overwrite = false) {
+    return this.request(`${ADMIN_ENDPOINTS.backups}/${encodeURIComponent(String(id ?? ""))}/restore`, {
+      method: "POST",
+      body: { overwrite: overwrite === true },
+    });
+  },
+
+  /** Remove one backup. */
+  async removeBackup(id) {
+    return this.request(`${ADMIN_ENDPOINTS.backups}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  // Repository.
+
+  /** The configured repository sources. */
+  async listRepositorySources() {
+    return this.request(ADMIN_ENDPOINTS.repositorySources);
+  },
+
+  /** Add one repository source. */
+  async addRepositorySource({ id, label, url, kind } = {}) {
+    const body = { id: String(id ?? ""), kind: String(kind ?? "local") };
+    if (label !== undefined && label !== null) body.label = String(label);
+    if (kind === "http") body.url = String(url ?? "");
+    return this.request(ADMIN_ENDPOINTS.repositorySources, { method: "POST", body });
+  },
+
+  /** Remove one repository source. */
+  async removeRepositorySource(id) {
+    return this.request(
+      `${ADMIN_ENDPOINTS.repositorySources}/${encodeURIComponent(String(id ?? ""))}`,
+      { method: "DELETE" },
+    );
+  },
+
+  /** Refresh one repository source. */
+  async refreshRepositorySource(id) {
+    return this.request(
+      `${ADMIN_ENDPOINTS.repositorySources}/${encodeURIComponent(String(id ?? ""))}/refresh`,
+      { method: "POST", body: {} },
+    );
+  },
+
+  /** The entries the repository offers. */
+  async listRepositoryEntries() {
+    return this.request(ADMIN_ENDPOINTS.repositoryEntries);
+  },
+
+  /** The repository refresh history. */
+  async listRepositoryHistory() {
+    return this.request(ADMIN_ENDPOINTS.repositoryHistory);
+  },
+
+  // Remote access.
+
+  /** The remote access configuration. */
+  async describeRemote() {
+    return this.request(ADMIN_ENDPOINTS.remote);
+  },
+
+  /** Trust one proxy address. */
+  async addTrustedProxy(entry) {
+    return this.request(`${ADMIN_ENDPOINTS.remote}/trusted-proxies`, {
+      method: "POST",
+      body: { entry: String(entry ?? "") },
+    });
+  },
+
+  /** Stop trusting one proxy address. */
+  async removeTrustedProxy(entry) {
+    return this.request(
+      `${ADMIN_ENDPOINTS.remote}/trusted-proxies/${encodeURIComponent(String(entry ?? ""))}`,
+      { method: "DELETE" },
+    );
+  },
+
+  /** Allow one additional origin. */
+  async addOrigin(origin) {
+    return this.request(`${ADMIN_ENDPOINTS.remote}/origins`, {
+      method: "POST",
+      body: { origin: String(origin ?? "") },
+    });
+  },
+
+  /** Stop allowing one origin. */
+  async removeOrigin(origin) {
+    return this.request(`${ADMIN_ENDPOINTS.remote}/origins/${encodeURIComponent(String(origin ?? ""))}`, {
+      method: "DELETE",
+    });
+  },
+
+  /** Record the public host name the service is reached under. */
+  async setPublicHost(host) {
+    return this.request(`${ADMIN_ENDPOINTS.remote}/public-host`, {
+      method: "POST",
+      body: { host: host === null || host === undefined ? null : String(host) },
+    });
+  },
+
+  /** Record whether TLS is terminated in front of the service. */
+  async setTlsTerminated(terminated) {
+    return this.request(`${ADMIN_ENDPOINTS.remote}/tls`, {
+      method: "POST",
+      body: { terminated: terminated === true },
+    });
+  },
+
+  /** The remote access readiness report. */
+  async remoteReadiness() {
+    return this.request(ADMIN_ENDPOINTS.remoteReadiness);
+  },
+
+  /** A reverse proxy configuration for the recorded public host. */
+  async proxyConfig(kind = "nginx") {
+    const query = new URLSearchParams({ kind: String(kind) });
+    return this.request(`${ADMIN_ENDPOINTS.remote}/proxy-config?${query.toString()}`);
+  },
+
+  // Import and export.
+
+  /** Export the application definitions the caller may see. */
+  async exportApplications() {
+    return this.request("/api/v1/portability/export/applications");
+  },
+
+  /** Export the platform configuration. */
+  async exportConfiguration() {
+    return this.request("/api/v1/portability/export/configuration");
+  },
+
+  /** Hold one imported document as a candidate. */
+  async importDocument(document) {
+    return this.request("/api/v1/portability/import", { method: "POST", body: document });
+  },
+
+  /** The held import candidates. */
+  async listImportCandidates() {
+    return this.request(ADMIN_ENDPOINTS.portabilityImports);
+  },
+
+  /** Apply one held import candidate. */
+  async applyImportCandidate(id) {
+    return this.request(
+      `${ADMIN_ENDPOINTS.portabilityImports}/${encodeURIComponent(String(id ?? ""))}/apply`,
+      { method: "POST", body: {} },
+    );
+  },
+
+  /** Discard one held import candidate. */
+  async discardImportCandidate(id) {
+    return this.request(`${ADMIN_ENDPOINTS.portabilityImports}/${encodeURIComponent(String(id ?? ""))}`, {
+      method: "DELETE",
     });
   },
 

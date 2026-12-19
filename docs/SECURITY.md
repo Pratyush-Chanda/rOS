@@ -419,6 +419,16 @@ across all of them.
   apply acts on a checked result. An image that is not pinned by digest is
   refused with `image_not_pinned`. A rollback restores the previous digest.
   A recovery point id is validated before it is used.
+- **The Administration window renders untrusted values as text.** The browser-side
+  `lib/desktop/administration.js` never uses `innerHTML`. Every value that comes
+  from the host service is rendered with `textContent` through a shared `el()`
+  helper, so a malicious service response cannot inject markup into the desktop.
+  The CSRF token and the signed-in user stay in module memory only and are never
+  written to `localStorage` or `sessionStorage`. The sign-in password is used for
+  the request only and is cleared from the field afterwards. Each tab is gated by
+  the corresponding host-service permission; a caller that holds no permission
+  sees an error instead of invented data. Timers, listeners, object URLs, and DOM
+  nodes are cleaned up when the window closes.
 
 Known gaps at the end of Stage 6:
 

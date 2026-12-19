@@ -23,6 +23,7 @@
   { "name": "hoststatus", "path": "/lib/desktop/hoststatus.js" },
   { "name": "appmanager", "path": "/lib/desktop/appmanager.js" },
   { "name": "permissions", "path": "/lib/desktop/permissions.js" },
+  { "name": "administration", "path": "/lib/desktop/administration.js" },
   { "name": "panel", "path": "/lib/desktop/panel.js" },
   { "name": "desktop", "path": "/lib/desktop/desktop.js" },
   "boot"

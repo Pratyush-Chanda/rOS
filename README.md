@@ -6,7 +6,7 @@ rOS is an independent project exploring a personal server platform that gives it
 
 The project is named **rOS**. This repository began as **rOS-WebArcade**; the existing WebArcade desktop is the starting point for the rOS interface, not the definition or limit of the eventual platform.
 
-> **Current state:** experimental browser-based desktop prototype with a first host service. The repository now contains a loopback-only Node.js host service with read-only host information, a storage broker over configured roots, an application manager, an opt-in container runtime, and eight platform feature tracks, but it does not yet contain a production application runtime, a general host filesystem view, or an administrative user interface for the Stage 6 features. The planned platform described below is not fully implemented yet.
+> **Current state:** experimental browser-based desktop prototype with a first host service. The repository now contains a loopback-only Node.js host service with read-only host information, a storage broker over configured roots, an application manager, an opt-in container runtime, eight platform feature tracks, and an Administration window that presents those tracks on the desktop, but it does not yet contain a production application runtime or a general host filesystem view. The planned platform described below is not fully implemented yet.
 
 ## Project principles
 
@@ -119,6 +119,7 @@ To run the browser-side logic checks, open `http://localhost:8000/tests/run.html
 - [Devices](docs/DEVICES.md) — the Stage 6 hardware device policy track.
 - [Updates](docs/UPDATES.md) — the Stage 6 update management and recovery track.
 - [Portability](docs/PORTABILITY.md) — the Stage 6 import and export track.
+- [Administration window](lib/desktop/administration.js) — the Stage 6 desktop UI that presents the eight platform tracks in one signed-in window.
 - [Development guide](docs/DEVELOPMENT.md) — module loading, repository conventions, and manual checks.
 
 ## License

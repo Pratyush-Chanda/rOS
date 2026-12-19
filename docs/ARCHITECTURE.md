@@ -224,8 +224,10 @@ permission translation, and what cannot be enforced.
 Stage 6 added eight independent feature tracks to the same host service. Each track
 is a separate module with its own permission, its own state file, and its own
 documentation, and each one is created only when its configuration section is present.
-None of them changes the browser desktop, and none of them changes the service's
-loopback-only binding.
+The eight feature tracks are reachable through the host API only; a ninth piece of
+browser code, the Administration window (`lib/desktop/administration.js`), presents
+them on the desktop. None of the Stage 6 changes alters the service's loopback-only
+binding; remote access is still through an operator-installed reverse proxy.
 
 | Track | Module | Permission | Document |
 | --- | --- | --- | --- |
@@ -237,6 +239,13 @@ loopback-only binding.
 | Hardware device policy | `host/devices.js` | `devices.manage` | `docs/DEVICES.md` |
 | Update management and recovery | `host/updates.js` | `updates.manage` | `docs/UPDATES.md` |
 | Import and export | `host/portability.js` | `platform.manage` | `docs/PORTABILITY.md` |
+| Administration window | `lib/desktop/administration.js` | (uses the eight above) | — |
+
+The Administration window loads as a userspace module (`etc/modules.json`, before
+`panel`) and registers itself as the `administration` app. It signs in against the
+host service, then opens one tab per track. Every value from the service is rendered
+as `textContent`; the module never uses `innerHTML`. A tab whose permission the
+caller does not hold shows an error instead of invented data.
 
 The shared design points across the tracks:
 
