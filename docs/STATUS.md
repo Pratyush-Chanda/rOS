@@ -82,10 +82,16 @@ been run against a live Podman daemon.
 `ros.apps.register()` stores JavaScript callbacks, and `ros.apps.launch()` calls them in the current browser page. The registry now validates names, rejects duplicate registration, and tracks window-backed tasks, but the execution model remains trusted bundled code. It is not a sandbox for third-party apps.
 
 The Stage 4 application manager in `host/apps.js` is a separate thing from
-`ros.apps`. It manages applications that live on the host service, and the only
-runtime it can install is `none`, which carries no executable code at all. A manifest
-that asks for the `web` or `oci` runtime is refused with `runtime_not_supported`.
-There is no code path in the service that executes an installed application.
+`ros.apps`. It manages applications that live on the host service. The `none`
+runtime is always registered and carries no executable code. The `oci` container
+runtime exists (`host/runtime-container.js`, Stage 5) but is off by default: it
+is registered only when `runtimes.oci.enabled` is set in the config, and the
+service refuses to start with it if the engine is rootful or the service runs as
+root. A manifest that asks for an unregistered or unknown runtime (`web` has no
+adapter; `oci` when disabled) is refused with `runtime_not_supported`. With the
+container adapter enabled, installed `oci` applications are really started and
+stopped through the engine, so there is a code path that executes an installed
+application.
 
 ### `.rdi` is an archive workflow
 
@@ -126,13 +132,15 @@ The following platform capabilities are not currently present:
 - Host device monitoring. (Stage 6 implements a device inventory, a policy, and a decision
   record; it does not open a device and hand it to an application runtime.)
 - Isolated third-party application execution. (Stage 4 implements the catalogue, the
-  install state, the permission requests, and the lifecycle, but the only runtime it
-  can install is `none`, which carries no code.)
+  install state, the permission requests, and the lifecycle. Stage 5 adds the `oci`
+  container adapter for rootless Podman and rootless Docker, disabled by default and not
+  yet run against a live engine; the `none` runtime runs no code.)
 - Signed app distribution or a trusted network application catalogue. (Stage 4 implements a
   local catalogue directory and Stage 6 implements HTTPS repository sources; neither signs
   manifests or verifies a publisher.)
-- Docker, Podman, OCI runtime, or Compose integration. (Stage 5 implements the container
-  adapter for rootless Podman and rootless Docker.)
+- Docker, Podman, OCI runtime, or Compose integration against a live engine. (Stage 5
+  implements the container adapter for rootless Podman and rootless Docker, disabled by
+  default; its path has not been run against a live Podman or Docker daemon.)
 - Network service exposure. (Stage 6 implements the remote-access configuration and the
   readiness checks for a reverse-proxy deployment; the service still binds to loopback and
   the proxy is the operator's.)

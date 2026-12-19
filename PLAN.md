@@ -526,10 +526,10 @@ Tests: `node --test host/test/*.test.js` — 513 checks, 0 failures (82 suites),
 
 Not verified:
 - Browser-level end-to-end checks of the new application routes: verified with `node:test` against the service directly, not through a browser.
-- Starting an application: the `none` runtime refuses to start (nothing to run), so `start` returns 400 `runtime_not_startable`; that is a Stage 4 runtime limitation, not an 8.1 regression.
+- Meaningful start/stop: the `none` runtime refuses to start (nothing to run), so `start` returns 400 `runtime_not_startable`; that is a Stage 4 runtime limitation. The `oci` container adapter exists from Stage 5 but is off by default and has not been run against a live engine, so start/stop against a real container is not yet verified.
 
 Decisions deserving human review:
-- An ordinary user may start an application only to the extent the runtime allows; with the `none` runtime every start is refused. A real runtime (Stage 5) is what makes start meaningful.
+- An ordinary user may start an application only to the extent the runtime allows; with the `none` runtime every start is refused. The `oci` adapter exists (Stage 5) but is disabled by default and untested against a live engine; meaningful start/stop depends on enabling it.
 
 ### Stage 8 review record
 

@@ -93,7 +93,7 @@ Review scope: the `/api/v1/apps` surface reachable over HTTP after Stage 8.1 —
 - Lifecycle: start requires every request to be decided; with the `none` runtime every start is refused as `runtime_not_startable` — a documented Stage 4 limitation, not a bypass. Stop reports `stopped`.
 - Audit and session: app operations are recorded in the audit stream (allowed and denied); denials carry a reason; session cookies are `HttpOnly`/`SameSite=Strict`; state changes require `x-csrf-token`; `Origin` is allowlisted.
 
-Not verified by this review: browser-level end-to-end checks (verified with `node:test` against the service directly, not through a browser); meaningful start/stop (the `none` runtime is the only runtime — a real runtime is Stage 5); shared-instance grants (Stage 8.2, not started).
+Not verified by this review: browser-level end-to-end checks (verified with `node:test` against the service directly, not through a browser); meaningful start/stop (the `none` runtime is the only runtime registered by default — the `oci` container adapter exists from Stage 5 but is off by default and has not been run against a live engine); shared-instance grants (Stage 8.2, not started).
 
 Decisions deserving human review: none new — the administrator access boundary and the code-role vs decision-record label gap (administrator/operator/user vs owner/administrator/member) were recorded in Stage 7 and are unchanged by Stage 8.1. Authorisation is by permission vocabulary, not role label.
 
