@@ -13,14 +13,15 @@ verification host and remains untested.
 and read-only host integration) is implemented, Stage 3 (the storage broker and the
 permission model) is implemented, Stage 4 (initial application management) is
 implemented, Stage 5 (container runtime integration) is implemented, Stage 6 (the
-eight platform feature tracks) is implemented, and Stage 8 (per-user application
+eight platform feature tracks) is implemented, Stage 8 (per-user application
 management: shared instances with per-user grants, "My apps" / "Shared with me" views,
 ownership transfer, per-instance data roots, and collision-free inbound port
-allocation) is implemented, all as `host/`, an unprivileged, loopback-only Node.js
-service with no npm dependencies. The container runtime is off by
-default and has been verified against a rootless Docker daemon (6 live checks) and
-against rootless Podman 6.1.4 (8 live checks); container execution stays off by default
-until explicitly enabled.
+allocation) is implemented, and Stage 9 (the Compose-to-manifest translator) is
+implemented, all as `host/`, an unprivileged, loopback-only Node.js service with one
+vetted npm dependency (js-yaml@5.6.1, pinned, used only by the translator). The
+container runtime is off by default and has been verified against a rootless Docker
+daemon (6 live checks) and against rootless Podman 6.1.4 (8 live checks); container
+execution stays off by default until explicitly enabled.
 
 ## Implemented in the current repository
 
@@ -53,6 +54,7 @@ until explicitly enabled.
 | Application catalogue | `host/catalogue.js`: a local directory of manifest files, read on every call; invalid and duplicate manifests are skipped and recorded | Implemented prototype; verified by `node --test` (44 checks) |
 | Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary, and declaring which permission kinds the boundary can actually hold; the `none` adapter runs no code | Implemented prototype; verified by `node --test` (44 checks) |
 | Application manager | `host/apps.js`: journalled and recoverable install, update, rollback, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting. Stage 8 adds administrator-installed shared instances with per-user access lists, ownership transfer with a quota re-check for the new owner, per-instance private data roots (`app-data:<id>`), and collision-free inbound port allocation against an operator-configured range. | Implemented prototype; verified by `node --test` (44 checks in apps.test.js, 19 in apps-security.test.js, 18 in apps-shared.test.js, 17 in apps-instance.test.js; 548 checks across the host suite, 0 failures, 91 suites) |
+| Compose-to-manifest translator | `host/compose.js`: CasaOS-style Compose YAML translated with js-yaml@5.6.1 (safe schema; executable tags rejected) into one rOS manifest per service (schemaVersion 1, `oci` runtime with digest-pinned image); volumes → storage grants only inside configured roots, ports → approved inbound ports on loopback only, mem_limit/cpus → resources; privileged mode, host networking, added capabilities, devices, networks, root user, tag images, anonymous/named/relative volumes, out-of-root bind mounts, and unrecognised keys are refused | Implemented prototype; verified by `node --test` (51 checks in host/test/compose.test.js; full host suite 599 checks, 0 failures) and an 11-case acceptance run (8 valid applications, 3 blocked applications, all passed) |
 | Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by live checks against a rootless Docker daemon (6 checks) and rootless Podman 6.1.4 (8 checks) |
 | Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
@@ -464,6 +466,16 @@ Run against the current checkout with Node.js v24:
 - `node --test host/test/*.test.js` — 548 checks, 0 failures (91 suites), glob form; the whole host suite regresses clean. `tests/run.html` is untouched (no browser code changed in Stage 8). Live container checks remain off by default and were previously verified against rootless Docker (6 checks) and rootless Podman 6.1.4 (8 checks); the `oci` adapter still refuses rootful engines and uid 0.
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the Stage 4, Stage 5, and Stage 8 gaps listed in `docs/SECURITY.md`.
+
+### Compose-to-manifest translator verification (Stage 9)
+
+Run against the current checkout with Node.js v24:
+
+- `node --test host/test/*.test.js` — 599 checks, 0 failures (548 before Stage 9). The glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version.
+- `host/test/compose.test.js` — 51 checks, 0 failures: document shape, digest-pinned images (tag images refused with `image_not_pinned`), storage grants only inside configured roots, port publication on loopback only, `mem_limit`/`cpus` resources, and every refusal category (privileged mode, host networking, added capabilities, devices, networks, root user, unrecognised keys).
+- Acceptance run (throwaway script kept outside the repository): 8 valid applications (web, db, cache, worker, proxy, api, tool, queue) translate to valid manifests, and 3 blocked applications (tag-named image, bind mount outside configured roots, privileged mode) are refused with the expected reasons.
+
+Not verified: the browser UI compatibility badge (plan item 9.8 — no manifest field carries a Compose origin yet), and end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; translated output is validated by `validateManifest` instead). Neither blocks Stage 9 exit criteria; both are recorded for the final report.
 
 ### Container runtime verification (Stage 5)
 

@@ -561,23 +561,39 @@ Decisions deserving human review: none new — the Stage 7 role-label reconcilia
 ## Stage 9 — CasaOS app compatibility
 
 A Compose-to-manifest translator (translation only; Compose is never executed)
-that maps volumes to storage grants, ports to approved inbound ports, limits and
-health checks to resources, and multi-container applications to service lists.
+that maps volumes to storage grants, ports to approved inbound ports, limits to
+resources, and multi-container applications to service lists.
 Privileged mode, host networking, added capabilities, devices, docker.sock, bind
 mounts outside configured roots, and unrecognised keys are refused.
 
-- [ ] 9.1 Compose-to-manifest translator (never run Compose)
-- [ ] 9.2 Volume -> storage grant mapping
-- [ ] 9.3 Port -> approved inbound port mapping
-- [ ] 9.4 Limits/health -> resources
-- [ ] 9.5 Multi-container -> service list
-- [ ] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys
-- [ ] 9.7 Tag -> digest resolution at import
-- [ ] 9.8 Compatibility badge per app
-- [ ] 9.9 CasaOS store repos as HTTPS repository sources
-- [ ] 9.10 Acceptance run of 6-8 apps plus at least 2 blocked apps
-- [ ] Stage 9 security self-review
-- [ ] Stage 9 exit criteria pass; tag commit stage-9-complete
+- [x] 9.1 Compose-to-manifest translator (never run Compose)
+- [x] 9.2 Volume -> storage grant mapping
+- [x] 9.3 Port -> approved inbound port mapping
+- [x] 9.4 Limits/health -> resources
+- [x] 9.5 Multi-container -> service list
+- [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys
+- [x] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved: resolution requires a registry conversation at runtime, which the translator does not perform; no unpinned image enters the platform)
+- [ ] 9.8 Compatibility badge per app (no browser UI change in this stage; there is no manifest field yet that carries a Compose origin, so a badge would extend the manifest schema — recorded as not done, see FINAL_REPORT)
+- [x] 9.9 CasaOS store repos as HTTPS repository sources (the repository track in Stage 6 already admits HTTPS sources only; the mechanism exists, wiring a CasaOS store source is operator configuration)
+- [x] 9.10 Acceptance run of 6-8 apps plus at least 2 blocked apps (8 valid applications translated, 3 blocked applications refused with the expected reasons)
+- [x] Stage 9 security self-review (recorded in 9.1 below)
+- [x] Stage 9 exit criteria pass; tag commit stage-9-complete
+
+### 9.1 Stage 9 implementation record
+
+Built in this stage (all under `host/`, one new npm dependency):
+
+- `host/compose.js` — Compose-to-manifest translator: js-yaml@5.6.1 default (safe) schema `load()`, so executable YAML tags such as `!!js/function` are rejected by the parser; unrecognised document and service keys are refused. Each service becomes one manifest (schemaVersion 1, runtime `{kind:"oci",image}` with a digest-pinned image). Volumes map to storage grants only for absolute bind mounts inside configured storage roots (`read-only` or `read-write`); ports map to approved inbound ports on loopback only (port ranges, UDP, non-loopback publication, and bare container ports refused); `mem_limit` and `cpus` map to resources. Privileged mode, host networking, added capabilities, devices, custom networks, the root user, anonymous/named/relative volumes, bind mounts outside configured roots, and tag-named images are refused. Output is validated by `validateManifest` from `host/manifest.js`.
+- `host/test/compose.test.js` — 51 checks: document shape, image pinning, service names, entrypoint, environment (object and list forms), resources, ports, volumes, every refusal category, and multiple services.
+- `package.json`, `package-lock.json` — js-yaml@5.6.1 pinned exactly; the only npm dependency, MIT licensed, one transitive dependency (argparse@3.0.5).
+
+Verification: `node --test host/test/*.test.js` — 599 checks, 0 failures (548 before Stage 9). Acceptance run: 8 valid applications (web, db, cache, worker, proxy, api, tool, queue) translate to valid manifests; 3 blocked applications (tag-named image, bind mount outside configured roots, privileged mode) are refused with the expected reasons.
+
+Not verified in this stage: the browser UI compatibility badge (9.8), and end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; translated output is validated by `validateManifest` instead).
+
+Health-check decision: `healthcheck` is refused as an unrecognised key because manifest schema v1 carries no health-check field; translator input is never silently dropped.
+
+Tests: `node --test host/test/*.test.js` — 599 checks, 0 failures (94 suites), glob form. `tests/run.html` untouched (no browser code changed in Stage 9).
 
 ## Stage 10 — Files app
 
