@@ -35,7 +35,7 @@ Last commit: f99799d test: live container acceptance checks pass against rootles
 - [x] 8.5 Per-instance data root and collision-free port allocation — cad2c60
 - [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 548 checks, 0 failures, 91 suites at the Stage 8 commit)
 - [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
-Last commit: 2c58da7 Stage 10: Files app service over the storage broker
+Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field and security review
 
 ## Stage 9 — CasaOS app compatibility
 - [x] 9.1 Compose-to-manifest translator (never run Compose) — f32259f
@@ -45,10 +45,10 @@ Last commit: 2c58da7 Stage 10: Files app service over the storage broker
 - [x] 9.5 Multi-container -> service list — f32259f
 - [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys — f32259f
 - [x] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved) — f32259f
-- [ ] 9.8 Compatibility badge per app (no manifest field carries a Compose origin yet; R3/R4)
+- [x] 9.8 Compatibility badge per app — manifest carries source: "compose"; desktop badge renders in R4 — 46134f8
 - [x] 9.9 CasaOS store repos as HTTPS repository sources (repository track admits HTTPS sources only) — f32259f
 - [x] 9.10 Acceptance run of 6-8 apps + >= 2 blocked (8 valid translated, 3 blocked refused) — f32259f
-- [ ] Stage 9 security self-review
+- [x] Stage 9 security self-review (docs/DECISIONS.md) — 46134f8
 - [ ] Stage 9 exit criteria pass; tag commit stage-9-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
 
 ## Stage 10 — Files app

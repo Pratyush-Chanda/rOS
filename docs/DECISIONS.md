@@ -97,6 +97,19 @@ Not verified by this review: browser-level end-to-end checks (verified with `nod
 
 Decisions deserving human review: none new — the administrator access boundary and the code-role vs decision-record label gap (administrator/operator/user vs owner/administrator/member) were recorded in Stage 7 and are unchanged by Stage 8.1. Authorisation is by permission vocabulary, not role label.
 
+### 2026-12-20 | Stage 9 security self-review | Compose-to-manifest translation
+
+Review scope: `host/compose.js` (the translator), the vendored parser at `host/vendor/js-yaml-4.1.1.cjs` loaded through the safe-schema wrapper `host/vendor/js-yaml.js`, and manifest validation in `host/manifest.js` applied to translated output.
+
+- Parser boundary: documents are parsed with js-yaml's safe schema only. Executable tags (!!js/function) and unknown custom tags (!!ros/exec) are refused as invalid_compose; more than one YAML document in a stream is refused; documents over 1 MiB are refused before parsing; deeply nested documents are refused instead of overflowing the parser stack; duplicate mapping keys are a parser error and are refused. Covered by `host/test/yaml-hardening.test.js` (7 checks) and `host/test/compose.test.js`.
+- No execution: `translateCompose` parses and either refuses or translates; it never starts a container, invokes a runtime, or writes to the host. Compose is never run.
+- Image pinning: tag-named images are refused (`image_not_pinned`) and tags are never resolved to digests; digest-pinned images are required. A Compose file naming `nginx:1.25` cannot be imported until re-pinned — a deliberate break from CasaOS behaviour, recorded for the maintainer.
+- Refused privileged features: privileged mode, host networking, added capabilities, devices, custom networks, the Docker socket, the root user, bind mounts outside configured storage roots, traversal paths, anonymous/named/relative volumes, port ranges, UDP, non-loopback publication, bare container ports, and unrecognised keys are refused rather than silently dropped. Covered by `host/test/compose.test.js` (51 checks).
+- Ports and volumes: publication targets loopback only; volumes become storage grants scoped inside configured roots, and the grant scope string is canonicalised once.
+- Manifest output: translated output is validated by `validateManifest`; translated manifests carry `source: "compose"`, an optional informational field validated as a 1–64 character name that the desktop may render as a per-app CasaOS compatibility badge. Badge rendering is desktop work (R4) and is not part of Stage 9 code.
+- Not verified by this review: the browser UI compatibility badge (desktop rendering is R4); end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; output is validated by `validateManifest` instead); the acceptance run of 8 valid and 3 blocked applications was a throwaway script kept outside the repository.
+- Decisions deserving human review: refusing tag-named images rather than resolving them means Compose files using tags cannot be imported unchanged; the `source` field is informational and is not an authorization boundary.
+
 ### 2026-12-20 | Live container verification against rootless Podman | F4 complete
 
 - Options: (a) record only the rootless Docker live check; (b) record the rootless Podman live check with its scope and limits.

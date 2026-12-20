@@ -4,6 +4,9 @@
  * Translation only: a Compose application definition is parsed and either refused or
  * translated into one or more rOS application manifests. Nothing here executes a
  * container, starts a service, or hands anything to a runtime; Compose is never run.
+ * Every translated manifest carries `source: "compose"` so callers can identify
+ * Compose-originated applications (for example, to render a per-app compatibility
+ * badge); the badge itself is desktop rendering and is not part of this module.
  *
  * Every value in the Compose document is untrusted input. The document is parsed with
  * the js-yaml safe schema, which rejects executable tags such as !!js/function, so the
@@ -336,6 +339,7 @@ function translateService(name, service, roots) {
     version: "1.0.0",
     publisher: null,
     summary: null,
+    source: "compose",
     runtime,
     permissions,
     resources: Object.keys(resources).length > 0 ? resources : null,

@@ -23,6 +23,20 @@ export const STORAGE_ACCESS = Object.freeze(["read-only", "read-write"]);
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const VERSION = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 
+// Optional informational provenance of the document the manifest was translated
+// from, for example "compose". It is never an authorization boundary.
+const SOURCE = /^[a-z0-9._-]{1,64}$/;
+
+function validateSource(source) {
+  if (source === undefined || source === null) {
+    return { ok: true, value: null };
+  }
+  if (typeof source !== "string" || !SOURCE.test(source)) {
+    return { ok: false, reason: "invalid_source" };
+  }
+  return { ok: true, value: source };
+}
+
 /**
  * A container image has to be named by digest. A tag can be pointed at
  * different content later, so a tag is not an identity that can be pinned.
@@ -79,6 +93,9 @@ export function validateManifest(raw) {
     return { ok: false, reason: "invalid_version" };
   }
 
+  const source = validateSource(raw.source);
+  if (source.ok === false) return source;
+
   const manifest = {
     schemaVersion: MANIFEST_SCHEMA_VERSION,
     id: raw.id,
@@ -86,6 +103,7 @@ export function validateManifest(raw) {
     version: raw.version,
     publisher: typeof raw.publisher === "string" && raw.publisher ? raw.publisher : null,
     summary: typeof raw.summary === "string" ? raw.summary.slice(0, 500) : null,
+    source: source.value,
     runtime: validateRuntime(raw.runtime),
     permissions: validatePermissions(raw.permissions, raw.runtime),
     resources: validateResources(raw.resources, raw.runtime),
@@ -103,6 +121,7 @@ export function validateManifest(raw) {
       version: manifest.version,
       publisher: manifest.publisher,
       summary: manifest.summary,
+      source: manifest.source,
       runtime: manifest.runtime.value,
       permissions: manifest.permissions.value,
       resources: manifest.resources.value,

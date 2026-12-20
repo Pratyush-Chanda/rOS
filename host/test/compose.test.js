@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { translateCompose } from "../compose.js";
+import { validateManifest } from "../manifest.js";
 
 const ROOTS = [{ id: "appdata", path: "/srv/rOS/app-data" }];
 
@@ -102,6 +103,101 @@ describe("compose translateCompose", () => {
       });
       assert.equal(result.ok, false);
       assert.equal(result.reason, "invalid_storage_root");
+    });
+  });
+
+  describe("manifest source", () => {
+    it("carries a Compose origin on every translated manifest", async () => {
+      const result = translateCompose(
+        "version: \"3.8\"\nservices:\n  app:\n    image: " +
+          PINNED_IMAGE +
+          "\n    ports:\n      - \"8080:80\"\n",
+        { storageRoots: ROOTS },
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.services[0].manifest.source, "compose");
+    });
+
+    it("stamps the Compose origin on object input as well", async () => {
+      const result = translateCompose(
+        { version: "3.8", services: { app: { image: PINNED_IMAGE } } },
+        { storageRoots: ROOTS },
+      );
+      assert.equal(result.ok, true);
+      assert.equal(result.services[0].manifest.source, "compose");
+    });
+
+    it("refuses a source field on a Compose document object", async () => {
+      // `source` is set by the translator, not by the Compose document: an object
+      // input is still a Compose document, so `source` is an unrecognised key.
+      const result = translateCompose(
+        { version: "3.8", services: { app: { image: PINNED_IMAGE } }, source: "compose" },
+        { storageRoots: ROOTS },
+      );
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, "unrecognised_key");
+      assert.equal(result.detail, "source");
+    });
+  });
+
+  describe("source field validation", () => {
+    it("accepts a name-shaped source", () => {
+      const result = validateManifest({
+        schemaVersion: 1,
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+        source: "compose",
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.manifest.source, "compose");
+    });
+
+    it("leaves source unset when it is absent", () => {
+      const result = validateManifest({
+        schemaVersion: 1,
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+      });
+      assert.equal(result.ok, true);
+      assert.equal(result.manifest.source, null);
+    });
+
+    it("refuses a source that is not a name", () => {
+      const result = validateManifest({
+        schemaVersion: 1,
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+        source: "bad!name",
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, "invalid_source");
+    });
+
+    it("refuses a source longer than sixty-four characters", () => {
+      const result = validateManifest({
+        schemaVersion: 1,
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+        source: "a".repeat(65),
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, "invalid_source");
+    });
+
+    it("refuses a non-string source", () => {
+      const result = validateManifest({
+        schemaVersion: 1,
+        id: "app",
+        name: "App",
+        version: "1.0.0",
+        source: 42,
+      });
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, "invalid_source");
     });
   });
 
