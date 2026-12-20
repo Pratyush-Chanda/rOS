@@ -12,9 +12,12 @@ verification host and remains untested.
 **Platform state:** Stage 1 (the host-platform contract) is written, Stage 2 (rOS Core
 and read-only host integration) is implemented, Stage 3 (the storage broker and the
 permission model) is implemented, Stage 4 (initial application management) is
-implemented, Stage 5 (container runtime integration) is implemented, and Stage 6 (the
-eight platform feature tracks) is implemented, all as `host/`, an unprivileged,
-loopback-only Node.js service with no npm dependencies. The container runtime is off by
+implemented, Stage 5 (container runtime integration) is implemented, Stage 6 (the
+eight platform feature tracks) is implemented, and Stage 8 (per-user application
+management: shared instances with per-user grants, "My apps" / "Shared with me" views,
+ownership transfer, per-instance data roots, and collision-free inbound port
+allocation) is implemented, all as `host/`, an unprivileged, loopback-only Node.js
+service with no npm dependencies. The container runtime is off by
 default and has been verified against a rootless Docker daemon (6 live checks) and
 against rootless Podman 6.1.4 (8 live checks); container execution stays off by default
 until explicitly enabled.
@@ -49,7 +52,7 @@ until explicitly enabled.
 | Application manifest | `host/manifest.js`: versioned JSON schema 1, validation of identity, runtime, permissions, and resources; refusal of requests no runtime can enforce | Implemented prototype; verified by `node --test` (44 checks) |
 | Application catalogue | `host/catalogue.js`: a local directory of manifest files, read on every call; invalid and duplicate manifests are skipped and recorded | Implemented prototype; verified by `node --test` (44 checks) |
 | Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary, and declaring which permission kinds the boundary can actually hold; the `none` adapter runs no code | Implemented prototype; verified by `node --test` (44 checks) |
-| Application manager | `host/apps.js`: journalled and recoverable install, update, rollback, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting | Implemented prototype; verified by `node --test` (44 checks) |
+| Application manager | `host/apps.js`: journalled and recoverable install, update, rollback, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting. Stage 8 adds administrator-installed shared instances with per-user access lists, ownership transfer with a quota re-check for the new owner, per-instance private data roots (`app-data:<id>`), and collision-free inbound port allocation against an operator-configured range. | Implemented prototype; verified by `node --test` (44 checks in apps.test.js, 19 in apps-security.test.js, 18 in apps-shared.test.js, 17 in apps-instance.test.js; 548 checks across the host suite, 0 failures, 91 suites) |
 | Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by live checks against a rootless Docker daemon (6 checks) and rootless Podman 6.1.4 (8 checks) |
 | Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
@@ -57,7 +60,7 @@ until explicitly enabled.
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
-| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal with preserve/delete/reassign data handling, per-user quotas, and protection for the last administrator | Implemented prototype; verified by `node --test` (59 checks in users.test.js; 514 across the host suite, 81 suites) |
+| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal with preserve/delete/reassign data handling, per-user quotas, and protection for the last administrator | Implemented prototype; verified by `node --test` (46 checks in users.test.js; 548 checks across the host suite, 91 suites) |
 | Backups and restore | `host/backup.js`: a backup of the configured roots with a per-file digest manifest, verification, and a restore that refuses to overwrite | Implemented prototype; verified by `node --test` (15 checks) |
 | Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, checked against a public-address rule before and during the request, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (46 checks) |
 | Tasks, notifications, monitoring | `host/tasks.js`: scheduled tasks over a fixed action vocabulary and target ids, a bounded run history, bounded notifications, and a monitoring report that raises a notification on a state change only | Implemented prototype; verified by `node --test` (41 checks) |
@@ -449,6 +452,18 @@ defects were found by a review of the Stage 4 code:
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
 Stage 4 gaps listed in `docs/SECURITY.md`.
+
+### Application sharing, transfer, and per-instance resources verification (Stage 8)
+
+Run against the current checkout with Node.js v24:
+
+- `host/test/apps.test.js` — 44 checks, 0 failures: manifest validation, catalogue behaviour, the runtime adapter contract, and the application manager (install leaves permission requests pending, repeat installs are refused, unknown applications and roots are refused, grants are created on approval, removals take grants with them, interrupted installs replay at startup, system and unknown roots are refused).
+- `host/test/apps-security.test.js` — 19 checks, 0 failures: cross-user boundaries over a real service — foreign and system roots refused, another user's application absent from listings, read/decide/start/update/remove refused with 403, administrator override, approval grants exactly the manifest's requests, escalating access creates a new pending request and revokes the old grant, removal revokes the grant, untrusted manifest input (traversal, prototype chain, undeclared permission kinds, broken catalogue files) is handled safely.
+- `host/test/apps-shared.test.js` — 18 checks, 0 failures: administrator-installed shared instances with per-user grants (13 checks: hidden from non-access-listed users, use refused before sharing, sharing and list normalization, shared-user see/use, `?mine`/`?shared` listings, shared users cannot manage, storage served through the app grant, access revocation, removal for everyone, quota counting) and ownership transfer (5 checks: owner transfer, administrator transfer of any application, non-owner refused with 403, transfer to an unknown user refused with 404 `unknown_user`, transfer blocked at the new owner's app-count quota with 403 `quota_exceeded`).
+- `host/test/apps-instance.test.js` — 17 checks, 0 failures: every installed instance provisions a private `app-data:<id>` storage root (read-write, owned by the app id) before the record exists; installs refuse duplicates and ports already claimed by another instance, install with a different free port, ports and the data root travel with the instance on ownership transfer, update re-claims ports and frees the old ones, removal releases ports while preserving the data directory, the operator port range accepts a valid `[min, max]` and `null` and rejects inverted and out-of-bounds ranges, and the application view over HTTP exposes `storageRootId`, `dataRoot`, and `allocatedPorts`.
+- `node --test host/test/*.test.js` — 548 checks, 0 failures (91 suites), glob form; the whole host suite regresses clean. `tests/run.html` is untouched (no browser code changed in Stage 8). Live container checks remain off by default and were previously verified against rootless Docker (6 checks) and rootless Podman 6.1.4 (8 checks); the `oci` adapter still refuses rootful engines and uid 0.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the Stage 4, Stage 5, and Stage 8 gaps listed in `docs/SECURITY.md`.
 
 ### Container runtime verification (Stage 5)
 

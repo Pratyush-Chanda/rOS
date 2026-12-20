@@ -506,10 +506,10 @@ Non-admin users install, start, stop, update, roll back, and remove their own
 applications; administrators install shared instances with per-user grants.
 
 - [x] 8.1 Non-admin install/start/stop/update/rollback/remove of their own apps
-- [ ] 8.2 Admin-installed shared instances with per-user grants
-- [ ] 8.3 "My apps" / "Shared with me" views
-- [ ] 8.4 Ownership transfer
-- [ ] 8.5 Per-instance data root and collision-free port allocation
+- [x] 8.2 Admin-installed shared instances with per-user grants
+- [x] 8.3 "My apps" / "Shared with me" views
+- [x] 8.4 Ownership transfer
+- [x] 8.5 Per-instance data root and collision-free port allocation
 - [x] Stage 8 security self-review
 - [x] Stage 8 exit criteria pass; tag commit stage-8-complete
 
@@ -522,7 +522,26 @@ Built in this stage (all under `host/`, zero new npm dependencies):
 - `host/test/users.test.js` — updated expectation: the ordinary user's documented permissions include `apps.manage`.
 - `host/test/apps-security.test.js` — new nested suite "ordinary user application management" over real HTTP: cara and dan (plain-user role) install over their own home root, are refused foreign and system roots, approve their own permission requests, start is refused by the `none` runtime as `runtime_not_startable` while stop reports `stopped`, update and roll back to the pinned version, remove their own app, cannot read/decide/start/remove another user's app (403), and are bounded by the appCount quota through `PUT /users/{name}/quota`.
 
-Tests: `node --test host/test/*.test.js` — 513 checks, 0 failures (82 suites), glob form. `tests/run.html` untouched (no browser code changed in Stage 8.1).
+### 8.2 Stage 8.2 implementation record (shared instances)
+
+- `host/apps.js` — `apps.install` stores a de-duplicated access list when installed by an administrator (`isAdmin`), otherwise `[]`; `apps.setAccess` lets only the owner or an administrator add or remove shared users, audited; `users.setDisabled` stops running apps owned by or shared with the disabled user.
+- `host/api.js` — `POST /apps/{id}/access` (add/remove shared users, `apps.manage`).
+- `host/test/apps-shared.test.js` — 13 checks over real HTTP: administrator-installed shared instance, refused re-install by another user, hidden from non-access-listed users, use refused before sharing, sharing and normalization, shared-user see/use, `?mine`/`?shared` listings, shared users cannot manage, storage served through the app grant, access revocation, removal for everyone, quota counting.
+
+### 8.4 Stage 8.4 implementation record (ownership transfer)
+
+- `host/api.js` — `POST /apps/{id}/owner` (`apps.manage`, quota re-checked for the new owner, audited).
+- `host/test/apps-shared.test.js` — 5 checks: owner transfer, administrator transfer of any application, non-owner refused (403), transfer to an unknown user (404 `unknown_user`), transfer blocked at the new owner's app-count quota (403 `quota_exceeded`).
+
+### 8.5 Stage 8.5 implementation record (data roots and ports)
+
+- `host/apps.js` — `createAppManager` takes `storage` and `ports`; `provisionDataRoot(id)` creates the `app-data:<id>` root owned by the app id (read-write); `requestedInboundPorts(manifest)` and `allocatePorts(state, manifest, excludeId)` claim ports collision-checked against other instances and validated against `ports.range`; `portsCollided(state, ports, excludeId)`; install provisions the data root and claims ports before the record exists (a failed install releases the ports), update and rollback re-claim, removal releases ports and preserves the data directory; `mayUseApp(stored, actor, isAdmin)` enforces owner-or-admin-or-access-listed for use operations.
+- `host/api.js` — `appView` exposes `storageRootId`, `dataRoot`, and `allocatedPorts`.
+- `host/config.js` — `ports: { range: null }` default; `ports.range` validated as `[min, max]` with `1 <= min <= max <= 65535`.
+- `host/server.js` — passes `storage` and `resolvedConfig.ports` to `createAppManager`.
+- `host/test/apps-instance.test.js` — new: 17 direct-manager checks (private data root per instance, duplicate install refusal, port claiming, collision refusal, free-port install, ports and data root travel with transfer, update re-claims and frees ports, removal releases ports and preserves data, operator range acceptance/rejection, config validation) plus an HTTP-layer describe of the app view over real HTTP.
+
+Tests: `node --test host/test/*.test.js` — 548 checks, 0 failures (91 suites), glob form. `tests/run.html` untouched (no browser code changed in Stage 8).
 
 Not verified:
 - Browser-level end-to-end checks of the new application routes: verified with `node:test` against the service directly, not through a browser.
@@ -533,11 +552,11 @@ Decisions deserving human review:
 
 ### Stage 8 review record
 
-The Stage 8 security self-review (cross-user app access, install boundaries, quota enforcement, audit) is recorded in `docs/DECISIONS.md` (2026-12-19). Evidence: `node --test host/test/*.test.js` — 513 checks, 0 failures (82 suites), glob form; the 8 new Stage 8.1 checks live in `host/test/apps-security.test.js`. `tests/run.html` untouched (no browser code changed in Stage 8).
+The Stage 8 security self-review (cross-user app access, install boundaries, quota enforcement, audit) is recorded in `docs/DECISIONS.md` (2026-12-19). Evidence: `node --test host/test/*.test.js` — 548 checks, 0 failures (91 suites), glob form; Stage 8.2 checks live in `host/test/apps-shared.test.js` and Stage 8.5 checks in `host/test/apps-instance.test.js`. `tests/run.html` untouched (no browser code changed in Stage 8).
 
-Not verified: browser-level end-to-end checks of the application routes; meaningful start/stop (the `none` runtime is the only runtime); shared instances with per-user grants (8.2).
+Not verified: browser-level end-to-end checks of the application routes; meaningful start/stop (the `none` runtime is the only runtime). Shared instances with per-user grants (8.2) and ownership transfer (8.4) are covered by the checks above.
 
-Decisions deserving human review: none new — the Stage 7 role-label reconciliation gap and the administrator-access boundary stand unchanged. Items 8.2–8.5 remain unstarted; the `stage-8-complete` tag covers the 8.1 scope shipped at commit 18f3b33 plus this review.
+Decisions deserving human review: none new — the Stage 7 role-label reconciliation gap and the administrator-access boundary stand unchanged. Stage 8.1 through 8.5 are implemented and verified at commit cad2c60; tag the commit `stage-8-complete`.
 
 ## Stage 9 — CasaOS app compatibility
 
