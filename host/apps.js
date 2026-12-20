@@ -328,7 +328,7 @@ export function createAppManager({
       stored.state = "failed";
       stored.failureReason = created.reason;
       save(state);
-      return { ok: false, reason: created.reason };
+      return { ok: false, reason: created.reason, detail: created.detail };
     }
 
     stored.state = "installed";

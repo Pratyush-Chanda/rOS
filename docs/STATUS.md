@@ -15,8 +15,9 @@ permission model) is implemented, Stage 4 (initial application management) is
 implemented, Stage 5 (container runtime integration) is implemented, and Stage 6 (the
 eight platform feature tracks) is implemented, all as `host/`, an unprivileged,
 loopback-only Node.js service with no npm dependencies. The container runtime is off by
-default and has been verified against a rootless Docker daemon; the Podman path has not
-been run against a live Podman daemon.
+default and has been verified against a rootless Docker daemon (6 live checks) and
+against rootless Podman 6.1.4 (8 live checks); container execution stays off by default
+until explicitly enabled.
 
 ## Implemented in the current repository
 
@@ -50,13 +51,13 @@ been run against a live Podman daemon.
 | Runtime adapter contract | `host/runtime.js`: adapter interface requiring a declared and enforced isolation boundary, and declaring which permission kinds the boundary can actually hold; the `none` adapter runs no code | Implemented prototype; verified by `node --test` (44 checks) |
 | Application manager | `host/apps.js`: journalled and recoverable install, update, rollback, and removal; pending permission requests that become real grants on approval; lifecycle and health reporting | Implemented prototype; verified by `node --test` (44 checks) |
 | Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
-| Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by a live check against a rootless Docker daemon (6 checks); the Podman path has not been run against a live Podman daemon |
+| Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by live checks against a rootless Docker daemon (6 checks) and rootless Podman 6.1.4 (8 checks) |
 | Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
 | Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
 | System Status window | `lib/desktop/hoststatus.js` shows host identity, uptime, CPU, memory, and disk with an explicit live/stale/unavailable indicator and update time | Implemented prototype; verified in headless Chromium |
 | Browser logic tests | `tests/run.html` and `tests/run.js` cover INI, filesystem, cache, temporary mounts, events/IPC, app/task lifecycle, and ZIP/TAR validation logic | Added; 23 checks pass in headless Chromium, Firefox, and WebKit |
-| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal with preserve/delete/reassign data handling, per-user quotas, and protection for the last administrator | Implemented prototype; verified by `node --test` (59 checks in users.test.js; 494 across the host suite) |
+| Users and roles | `host/users.js`: local user records, three roles, role assignment, disabling, password change, removal with preserve/delete/reassign data handling, per-user quotas, and protection for the last administrator | Implemented prototype; verified by `node --test` (59 checks in users.test.js; 514 across the host suite, 81 suites) |
 | Backups and restore | `host/backup.js`: a backup of the configured roots with a per-file digest manifest, verification, and a restore that refuses to overwrite | Implemented prototype; verified by `node --test` (15 checks) |
 | Application repository | `host/repository.js`: named HTTPS sources that are fetched with credentials omitted and redirects refused, checked against a public-address rule before and during the request, validated against the manifest schema, and recorded with a refresh history | Implemented prototype; verified by `node --test` (46 checks) |
 | Tasks, notifications, monitoring | `host/tasks.js`: scheduled tasks over a fixed action vocabulary and target ids, a bounded run history, bounded notifications, and a monitoring report that raises a notification on a state change only | Implemented prototype; verified by `node --test` (41 checks) |
@@ -131,16 +132,19 @@ The following platform capabilities are not currently present:
 - Real host process/service management.
 - Host device monitoring. (Stage 6 implements a device inventory, a policy, and a decision
   record; it does not open a device and hand it to an application runtime.)
-- Isolated third-party application execution. (Stage 4 implements the catalogue, the
-  install state, the permission requests, and the lifecycle. Stage 5 adds the `oci`
-  container adapter for rootless Podman and rootless Docker, disabled by default and not
-  yet run against a live engine; the `none` runtime runs no code.)
+- Isolated third-party application execution in the browser prototype. (Stage 4
+  implements the catalogue, the install state, the permission requests, and the
+  lifecycle. Stage 5 adds the `oci` container adapter for rootless Podman and rootless
+  Docker, disabled by default and run against live rootless Docker and rootless Podman
+  daemons; the `none` runtime runs no code.)
 - Signed app distribution or a trusted network application catalogue. (Stage 4 implements a
   local catalogue directory and Stage 6 implements HTTPS repository sources; neither signs
   manifests or verifies a publisher.)
-- Docker, Podman, OCI runtime, or Compose integration against a live engine. (Stage 5
-  implements the container adapter for rootless Podman and rootless Docker, disabled by
-  default; its path has not been run against a live Podman or Docker daemon.)
+- Docker, Podman, OCI runtime, or Compose integration against a live engine as part of
+  the browser desktop baseline. (Stage 5 implements the container adapter for rootless
+  Podman and rootless Docker, disabled by default; it has been run against live rootless
+  Docker and rootless Podman daemons, and container execution stays off by default until
+  explicitly enabled.)
 - Network service exposure. (Stage 6 implements the remote-access configuration and the
   readiness checks for a reverse-proxy deployment; the service still binds to loopback and
   the proxy is the operator's.)
@@ -448,7 +452,7 @@ Stage 4 gaps listed in `docs/SECURITY.md`.
 
 ### Container runtime verification (Stage 5)
 
-Run against the current checkout with Node.js v22:
+Run against the current checkout with Node.js v24:
 
 - `node --test host/test/container.test.js` — 49 checks, 0 failures. The fake engine
   parses mount arguments the way the real engine does (comma-separated fields, the
@@ -507,6 +511,15 @@ Run against the current checkout with Node.js v22:
   application stops and the container is removed; and a grant whose path the engine
   would read differently is refused. The rootless daemon used for this run
   was started by hand for the verification; the service does not manage it.
+- Live check against a running rootless Podman daemon
+  (`ROS_LIVE_CONTAINER=1`, socket at `/run/user/1000/podman/podman.sock`) —
+  `node --test host/test/container-live.test.js` — 8 checks, 0 failures. Installed an
+  OCI application as non-admin user cara, approved its storage grant, started and
+  stopped the container, updated the image to busybox by pinned digest and restarted,
+  rolled back to alpine by digest, removed the application and its container, and
+  verified that disabling cara (decided by administrator alice) stops cara's running
+  container. Images were pulled only by pinned digest, only rootless Podman was used,
+  and only temporary directories were mounted.
 
 Defects found and fixed during this stage. All were found by running the new code —
 the last three by running it against a real engine:
@@ -540,13 +553,15 @@ the last three by running it against a real engine:
 The same pass added verification of the published port set, which had been requested
 but never checked.
 
-Known limitation: **Podman was not verified against a live daemon.** Podman 5.8.9 is
-available in the Nobara 44 repositories but is not installed on the verification host,
-and it could not be installed without a password-bearing `sudo`. The Podman-specific
-behaviour — `keep-id`, pods for a multi-service application, and the internal network —
-is implemented and unit-tested against a faithful fake engine, but has not been run
-against a real Podman daemon. The Docker path was verified against a live rootless
-daemon. This is recorded in `docs/CONTAINERS.md` §9 rather than glossed over.
+**Podman against a live daemon — verified.** Rootless Podman 6.1.4 was run against the
+live acceptance checks: 8 checks, 0 failures, covering install, start, stop, image
+update and rollback by pinned digest, removal, and container stop when the owning user
+is disabled, all as a non-admin user. Cgroup limits (memory, CPU, pids) are not
+requested for rootless engines — the engine refuses them without cgroup delegation — so
+they are not part of the rootless read-back; every limit that is applied is still read
+back and checked. Image digest pinning was verified: each start runs the pinned digest
+and rollback restores the recorded digest. The Docker path remains verified separately
+(6 checks).
 
 Regression re-run before committing Stage 5. The container work touched
 `host/apps.js`, `host/api.js`, `host/manifest.js`, and `host/runtime.js`, which the
@@ -558,7 +573,7 @@ service and static server as the earlier stages:
 - The Stage 4 browser end-to-end check: 63 of 63 checks passed, with no unexpected
   console errors.
 - The live container check was re-run against the rootless Docker daemon: 6 of 6
-  checks passed.
+  checks passed, and against rootless Podman: 8 of 8 checks passed.
 
 No browser code changed in Stage 5, and no regression was found.
 

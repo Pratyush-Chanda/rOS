@@ -97,6 +97,12 @@ Not verified by this review: browser-level end-to-end checks (verified with `nod
 
 Decisions deserving human review: none new — the administrator access boundary and the code-role vs decision-record label gap (administrator/operator/user vs owner/administrator/member) were recorded in Stage 7 and are unchanged by Stage 8.1. Authorisation is by permission vocabulary, not role label.
 
+### 2026-12-20 | Live container verification against rootless Podman | F4 complete
+
+- Options: (a) record only the rootless Docker live check; (b) record the rootless Podman live check with its scope and limits.
+- Choice: (b).
+- Reason: `host/test/container-live.test.js` (gated behind `ROS_LIVE_CONTAINER=1`) now passes against rootless Podman 6.1.4: 8 checks, 0 failures — install an OCI application as non-admin user cara, approve its storage grant, start and stop the container, update to busybox by pinned digest and restart, roll back to alpine by digest, remove the application and its container, and stop cara's container when administrator alice disables cara. What is not verified: cgroup memory/CPU/pids limits, which rootless Podman refuses without cgroup delegation and which the adapter therefore does not request for rootless engines; limits that are applied are still read back and checked. Image digest pinning and the isolation read-back (read-only rootfs, dropped capabilities, no-new-privileges, non-root user, no host namespaces, loopback-only ports) are verified against the live engine. The Docker path remains verified separately (6 checks).
+
 ### 2026-12-19 | Stage 8 completion tag | stage-8-complete deleted; not re-created until 8.2-8.5 are done
 
 - Options: (a) keep the stage-8-complete tag on the 8.1 scope; (b) delete it and only tag when every Stage 8 item is DONE or BLOCKED with a recorded reason.

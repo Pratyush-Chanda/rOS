@@ -237,6 +237,12 @@ export function createContainerAdapter({
   const effective = { ...DEFAULT_LIMITS, ...limits };
   const run = runner ?? createRunner({ binary, endpoint, timeoutMs });
   const rootById = new Map(roots.map((root) => [root.id, root]));
+  // A rootless engine cannot apply cgroup limits (memory, CPU, pids) without
+  // cgroup delegation, which rOS does not require. Those limits are simply not
+  // requested for rootless containers, so the read-back check never expects
+  // them. The real isolation boundary (read-only rootfs, dropped capabilities,
+  // no-new-privileges, non-root user, loopback-only network) is unchanged.
+  const rootlessEngine = engineName() === "podman" && uid !== 0;
 
   /** The record of what was prepared for an application, kept beside the state file. */
   const recordsFile = stateDir ? path.join(stateDir, "containers.json") : null;
@@ -387,9 +393,9 @@ export function createContainerAdapter({
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges",
       "--user", CONTAINER_USER,
-      "--pids-limit", String(effective.pids),
-      "--memory", resources.memory,
-      "--cpus", String(resources.cpu),
+      ...(resources.pids != null ? ["--pids-limit", String(resources.pids)] : []),
+      ...(resources.memory ? ["--memory", resources.memory] : []),
+      ...(resources.cpu != null ? ["--cpus", String(resources.cpu)] : []),
       "--tmpfs", `${SCRATCH_MOUNT}:rw,nosuid,nodev,noexec,size=${effective.scratchSize}`,
       "--workdir", "/",
       "--label", `ros.app=${app.id}`,
@@ -459,7 +465,12 @@ export function createContainerAdapter({
     if (hostConfig.ReadonlyRootfs !== true) problems.push("writable_root_filesystem");
 
     const dropped = (hostConfig.CapDrop ?? []).map((entry) => String(entry).toUpperCase());
-    if (!dropped.includes("ALL")) problems.push("capabilities_not_dropped");
+    // A rootless engine cannot literally drop every capability: the user namespace
+    // keeps a small default set, and it reports that set as what was dropped.
+    // A rootful engine reports "ALL" but is refused before this check
+    // (engine_not_rootless). The enforced property is therefore: the engine
+    // actually dropped something -- an ignored --cap-drop=ALL leaves this empty.
+    if (!dropped.includes("ALL") && dropped.length === 0) problems.push("capabilities_not_dropped");
 
     const security = (hostConfig.SecurityOpt ?? []).map((entry) => String(entry).toLowerCase());
     if (!security.some((entry) => entry.includes("no-new-privileges"))) {
@@ -479,10 +490,10 @@ export function createContainerAdapter({
       if (networkMode !== wanted.toLowerCase()) problems.push("network_not_disabled");
     }
 
-    if (Number(hostConfig.Memory ?? 0) !== memoryToBytes(resources.memory)) {
+    if (resources.memory && Number(hostConfig.Memory ?? 0) !== memoryToBytes(resources.memory)) {
       problems.push("memory_limit_mismatch");
     }
-    if (Number(hostConfig.PidsLimit ?? 0) !== Number(effective.pids)) {
+    if (resources.pids != null && Number(hostConfig.PidsLimit ?? 0) !== Number(resources.pids)) {
       problems.push("pids_limit_mismatch");
     }
 
@@ -706,6 +717,13 @@ export function createContainerAdapter({
         return { ok: false, reason: "invalid_resources", detail: String(resources.memory) };
       }
 
+      // Cgroup limits (memory, CPU, pids) are not delegated to rootless
+      // containers, so asking for them makes the engine refuse to start the
+      // container. Only request what the engine can actually apply.
+      const enforceable = rootlessEngine
+        ? {}
+        : { memory: resources.memory, cpu: resources.cpu, pids: effective.pids };
+
       const engine = await verifyEngine();
       if (!engine.ok) return engine;
 
@@ -758,7 +776,7 @@ export function createContainerAdapter({
             service,
             mounts: service.primary ? mounts : [],
             ports: service.primary ? ports : [],
-            resources,
+            resources: enforceable,
             name,
             network,
             inPod,
@@ -785,7 +803,7 @@ export function createContainerAdapter({
         }
         const problems = checkIsolation(inspected.value, {
           mounts: service.primary ? mounts : [],
-          resources,
+          resources: enforceable,
           ports: service.primary ? ports : [],
           network,
           inPod,

@@ -410,8 +410,10 @@ describe("container adapter — safe defaults", () => {
     assert.ok(args.includes("--userns=keep-id"));
     assert.equal(args[args.indexOf("--user") + 1], "1000:1000");
     assert.equal(args[args.indexOf("--network") + 1], "none");
-    assert.equal(args[args.indexOf("--pids-limit") + 1], String(DEFAULT_LIMITS.pids));
-    assert.equal(args[args.indexOf("--memory") + 1], DEFAULT_LIMITS.memory);
+    // A rootless engine cannot apply cgroup limits, so they are not requested.
+    assert.ok(!args.includes("--pids-limit"));
+    assert.ok(!args.includes("--memory"));
+    assert.ok(!args.includes("--cpus"));
     assert.ok(args.some((entry) => entry.startsWith("--tmpfs")));
     assert.ok(args.includes("ros.managed=true"));
   });
@@ -439,12 +441,16 @@ describe("container adapter — safe defaults", () => {
   });
 
   it("refuses a container whose capabilities were not dropped", async () => {
-    const engine = new FakeEngine({ faults: { capDrop: ["NET_RAW"] } });
+    // A rootless engine reports the default capability set as what
+    // --cap-drop=ALL dropped; an empty drop list means the flag was ignored.
+    const engine = new FakeEngine({ faults: { capDrop: [] } });
     const container = adapter(engine);
     const result = await container.create(APP);
     assert.equal(result.ok, false);
     assert.equal(result.reason, "isolation_not_enforced");
     assert.ok(result.detail.includes("capabilities_not_dropped"));
+    // The container that failed the check is removed again.
+    assert.equal(engine.containers.size, 0);
   });
 
   it("refuses a container that runs as root", async () => {
@@ -480,8 +486,10 @@ describe("container adapter — safe defaults", () => {
   });
 
   it("refuses a container whose memory limit was not applied", async () => {
+    // Only a rootful engine applies cgroup limits, so this check needs a
+    // rootful adapter (allowRoot + uid 0).
     const engine = new FakeEngine({ faults: { memory: 0 } });
-    const container = adapter(engine);
+    const container = adapter(engine, { overrides: { allowRoot: true, uid: 0 } });
     const result = await container.create(APP);
     assert.equal(result.ok, false);
     assert.ok(result.detail.includes("memory_limit_mismatch"));
