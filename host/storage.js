@@ -299,6 +299,107 @@ export function createStorage({ roots = [], logger = null } = {}) {
     }
   }
 
+  /**
+   * Create a directory inside a writable root.
+   *
+   * The parent directory must exist and the target must not already exist. A
+   * symlinked final component is refused, so a directory is never created through
+   * a link.
+   */
+  async function makeDirectory(rootId, input) {
+    const root = byId.get(rootId);
+    if (!root) return { ok: false, reason: "unknown_root" };
+    if (root.readOnly) return { ok: false, reason: "root_read_only" };
+
+    const resolved = await resolve(rootId, input, { mustExist: false });
+    if (!resolved.ok) return resolved;
+    if (!resolved.relative) return { ok: false, reason: "invalid_path" };
+
+    const rootReal = await realRoot(root);
+    if (rootReal === null) return { ok: false, reason: "root_unavailable" };
+
+    try {
+      await fs.mkdir(resolved.absolute, { recursive: false, mode: 0o700 });
+    } catch (error) {
+      if (error.code === "EEXIST") return { ok: false, reason: "already_exists" };
+      if (error.code === "ENOTDIR") return { ok: false, reason: "not_a_directory" };
+      if (error.code === "EACCES" || error.code === "EPERM") return { ok: false, reason: "permission_denied" };
+      return { ok: false, reason: "write_failed" };
+    }
+    return { ok: true, root: resolved.root, path: resolved.relative };
+  }
+
+  /**
+   * Move an entry inside a root, or between two roots.
+   *
+   * Directories are not moved: only files. When source and destination share a
+   * root the rename is a single operation; across roots the entry is copied and
+   * then removed, which is not atomic.
+   */
+  async function moveEntry(rootId, from, to, destRootId) {
+    const root = byId.get(rootId);
+    if (!root) return { ok: false, reason: "unknown_root" };
+    if (root.readOnly) return { ok: false, reason: "root_read_only" };
+
+    const canonicalFrom = canonicalisePath(from ?? "");
+    if (!canonicalFrom.ok) return canonicalFrom;
+    const canonicalTo = canonicalisePath(to ?? "");
+    if (!canonicalTo.ok) return canonicalTo;
+    if (!canonicalFrom.relative || !canonicalTo.relative) return { ok: false, reason: "invalid_path" };
+
+    const source = await resolve(rootId, canonicalFrom.relative, { mustExist: true });
+    if (!source.ok) return source;
+    let stats;
+    try {
+      stats = await fs.lstat(source.absolute);
+    } catch {
+      return { ok: false, reason: "not_found" };
+    }
+    if (!stats.isFile()) return { ok: false, reason: "is_a_directory" };
+
+    const destRoot = byId.get(destRootId ?? rootId) ?? root;
+    if (destRoot.readOnly) return { ok: false, reason: "root_read_only" };
+
+    const destination = await resolve(destRoot.id, canonicalTo.relative, { mustExist: false });
+    if (!destination.ok) return destination;
+    if (!destination.relative) return { ok: false, reason: "invalid_path" };
+
+    const sameRoot = destRoot.id === root.id;
+    if (!sameRoot) {
+      // Cross-root: copy then remove. Not atomic; a failure between the two
+      // steps can leave the entry in both places.
+      const content = await readText(rootId, canonicalFrom.relative);
+      if (!content.ok) return content;
+      const written = await writeText(destRoot.id, canonicalTo.relative, content.content, {
+        createOnly: true,
+      });
+      if (!written.ok) return written;
+      const removed = await remove(rootId, canonicalFrom.relative);
+      if (!removed.ok) return removed;
+      return { ok: true, root: destination.root, path: destination.relative };
+    }
+
+    try {
+      await fs.rename(source.absolute, destination.absolute);
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return { ok: false, reason: "not_found" };
+      if (error.code === "EEXIST") return { ok: false, reason: "already_exists" };
+      if (error.code === "EXDEV") {
+        const content = await readText(rootId, canonicalFrom.relative);
+        if (!content.ok) return content;
+        const written = await writeText(destRoot.id, canonicalTo.relative, content.content, {
+          createOnly: true,
+        });
+        if (!written.ok) return written;
+        const removed = await remove(rootId, canonicalFrom.relative);
+        if (!removed.ok) return removed;
+        return { ok: true, root: destination.root, path: destination.relative };
+      }
+      return { ok: false, reason: "move_failed" };
+    }
+    return { ok: true, root: destination.root, path: destination.relative };
+  }
+
   /** Delete a file inside a writable root. */
   async function remove(rootId, input) {
     const root = byId.get(rootId);
@@ -400,6 +501,8 @@ export function createStorage({ roots = [], logger = null } = {}) {
     addRoot,
     resolve,
     list,
+    makeDirectory,
+    moveEntry,
     readText,
     writeText,
     remove,

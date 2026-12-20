@@ -361,6 +361,24 @@ export function createUserStore({
             reason: granted.reason,
           });
         }
+        // Give the owner an active grant on their own home root so they can read,
+        // write, and list files through the files/storage API. Default deny means
+        // no access exists without an explicit grant.
+        const ownerGrant = grants.create({
+          subject: { type: "user", id: name },
+          object: { rootId: homeRootId, path: "" },
+          actions: ["read", "write", "list"],
+          mode: "read-write",
+          reason: "home root owner access",
+          actor,
+        });
+        if (!ownerGrant.ok) {
+          logger?.error("Home root owner grant could not be created", {
+            user: name,
+            root: homeRootId,
+            reason: ownerGrant.reason,
+          });
+        }
       }
     }
 

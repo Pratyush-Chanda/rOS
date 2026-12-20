@@ -16,12 +16,14 @@ implemented, Stage 5 (container runtime integration) is implemented, Stage 6 (th
 eight platform feature tracks) is implemented, Stage 8 (per-user application
 management: shared instances with per-user grants, "My apps" / "Shared with me" views,
 ownership transfer, per-instance data roots, and collision-free inbound port
-allocation) is implemented, and Stage 9 (the Compose-to-manifest translator) is
-implemented, all as `host/`, an unprivileged, loopback-only Node.js service with one
-vetted npm dependency (js-yaml@5.6.1, pinned, used only by the translator). The
-container runtime is off by default and has been verified against a rootless Docker
-daemon (6 live checks) and against rootless Podman 6.1.4 (8 live checks); container
-execution stays off by default until explicitly enabled.
+allocation) is implemented, Stage 9 (the Compose-to-manifest translator) is
+implemented, and Stage 10 (the Files app service: roots, entries, read, range-download,
+write, mkdir, move/copy, search, per-root trash with restore and permanent purge,
+quota, cross-user isolation) is implemented, all as `host/`, an unprivileged,
+loopback-only Node.js service with one vetted npm dependency (js-yaml@5.6.1, pinned,
+used only by the translator). The container runtime is off by default and has been
+verified against a rootless Docker daemon (6 live checks) and against rootless Podman
+6.1.4 (8 live checks); container execution stays off by default until explicitly enabled.
 
 ## Implemented in the current repository
 
@@ -57,6 +59,7 @@ execution stays off by default until explicitly enabled.
 | Compose-to-manifest translator | `host/compose.js`: CasaOS-style Compose YAML translated with js-yaml@5.6.1 (safe schema; executable tags rejected) into one rOS manifest per service (schemaVersion 1, `oci` runtime with digest-pinned image); volumes → storage grants only inside configured roots, ports → approved inbound ports on loopback only, mem_limit/cpus → resources; privileged mode, host networking, added capabilities, devices, networks, root user, tag images, anonymous/named/relative volumes, out-of-root bind mounts, and unrecognised keys are refused | Implemented prototype; verified by `node --test` (51 checks in host/test/compose.test.js; full host suite 599 checks, 0 failures) and an 11-case acceptance run (8 valid applications, 3 blocked applications, all passed) |
 | Applications window | `lib/desktop/appmanager.js` lists the catalogue and the installed applications, shows the runtime isolation boundary, installs, starts, stops, updates and removes, and approves or denies permission requests | Implemented prototype; verified in headless Chromium, Firefox, and WebKit |
 | Container runtime | `host/runtime-container.js`: a rootless Podman or rootless Docker adapter behind the runtime contract; safe defaults applied and then verified against the engine's own description of the container; storage grants translated into bind mounts, approved inbound ports published on loopback over an internal network; digest-pinned images with recorded provenance | Implemented prototype; verified by `node --test` (49 checks) and by live checks against a rootless Docker daemon (6 checks) and rootless Podman 6.1.4 (8 checks) |
+| Files app | `host/files.js`: a storage-broker-backed Files app service with `roots()`, `entries()`, `read()`, `write()`, `remove()`, `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`, `emptyTrashItem()`, and `quota()`; every operation goes through configured roots, canonicalised paths, `O_NOFOLLOW` opens, and per-root grants. Delete moves to a per-root `.trash/` with a `.meta.json` sidecar; restore writes back with `createOnly: true`. Read supports `Range` requests returning `206 Partial Content`; search is bounded to 256 matches and only reads files `<=64KB` for content matching; quota is enforced on home-root writes. `fileRoutes(ctx)` exposes 14 endpoints under `/api/v1/files/*` | Implemented prototype; verified by `node --test` (14 checks in host/test/files.test.js; full host suite 613 checks, 0 failures, 102 suites) |
 | Host API contract | `docs/API.md` defines the versioned `/api/v1` endpoints, error envelope, permission vocabulary, limits, and versioning | Proposed; endpoints marked Stage 2, Stage 3, and Stage 4 are implemented, later ones are planned |
 | Host platform contract | `docs/HOST_SERVICE.md`, `docs/IDENTITY.md`, `docs/DEPLOYMENT.md` cover responsibilities, threat model, identity, sessions, installation, configuration, logging, and upgrades | Proposed; stable when the matching code is verified |
 | Browser host client | `initrd/init/modules/hostclient.js` (`ros.hostclient`) fetches host data and distinguishes live, stale, and unavailable states; the CSRF token is kept in memory only | Implemented prototype; verified in headless Chromium against a running service and with no service running |
@@ -770,3 +773,16 @@ Known limitations at the end of Stage 6. These are recorded rather than glossed 
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the
 Stage 4, Stage 5, and Stage 6 gaps listed in `docs/SECURITY.md`.
+
+### Files app verification (Stage 10)
+
+Run against the current checkout with Node.js v24:
+
+- `node --test host/test/*.test.js` — 613 checks, 0 failures (102 suites), glob form. This is up from 599 checks before Stage 10; the 14 new checks are `host/test/files.test.js`.
+- `host/test/files.test.js` — 14 checks, 0 failures. They run against a real service with `createService` + `server.listen(0, "127.0.0.1")` and cover: user provisioning with a registered home root and owner grant, roots listing with free/total space, write then read a text file, range requests returning `206 Partial Content`, `createOnly` write refused with `409 Conflict` when the file exists, `mkdir` of a single directory and of a nested path after the parent exists, copy then move a file, search by name, delete moves to trash rather than unlinking, restore from trash (refused with `409` if the target exists), permanent purge from trash, quota usage reported for a home root, path-traversal refused with `400`, and cross-user access to another user's home root refused with `403` (the root is known to the grant store but the caller holds no grant, so `wrong_owner`, not `unknown_root`).
+- The full host suite regresses clean: `host/test/service.test.js`, `host/test/storage.test.js`, `host/test/apps.test.js`, `host/test/apps-security.test.js`, `host/test/apps-shared.test.js`, `host/test/apps-instance.test.js`, `host/test/compose.test.js`, `host/test/users.test.js`, `host/test/backup.test.js`, `host/test/repository.test.js`, `host/test/tasks.test.js`, `host/test/remote.test.js`, `host/test/devices.test.js`, `host/test/updates.test.js`, `host/test/portability.test.js`, `host/test/container.test.js`, and `host/test/isolation.test.js` all pass with 0 failures. (The carol-grants check in `isolation.test.js` was updated to expect one grant — carol's own home-root owner grant — instead of zero.)
+- `tests/run.html` is untouched (no browser code changed in Stage 10); the browser harness still passes 23 of 23 in headless Chromium, Firefox, and WebKit.
+
+Not verified: resumable size-limited upload (10.2), bulk operations (10.5), atomic writes for file contents (10.7), starred items (10.10), typed paths (10.11), previews/thumbnails decoded out of rosd (10.13), expiring or password-protected share links (10.15), WebDAV (10.16), per-user backup/restore wired into the Files app (10.17), a dedicated container symlink non-following test (10.18), and browser-level end-to-end checks of the Files app routes. These are recorded as NOT verified in `docs/FINAL_REPORT.md` and left unticked in `PLAN.md`.
+
+Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the Stage 4, Stage 5, Stage 6, and Stage 10 gaps listed in `docs/SECURITY.md`.

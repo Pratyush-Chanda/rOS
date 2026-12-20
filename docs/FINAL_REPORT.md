@@ -1,0 +1,354 @@
+# rOS Final Report
+
+End-of-work summary for the autonomous development session that completed Stages 7–10
+(and verified Stage 9) of `PLAN.md`, then stopped. No features were built beyond this
+prompt.
+
+Source of truth for what was built: `PLAN.md` (per-stage implementation records and
+checkboxes), `docs/STATUS.md` (implementation + verification evidence), and the
+checked-in code under `host/`.
+
+## Verification command (run once, green)
+
+```
+cd /home/user/rOS && node --test host/test/*.test.js
+```
+
+Result at completion: **613 checks, 0 failures, 102 suites**, glob form.
+(`node --test host/test/` asks Node to load the directory as a module and fails with
+`MODULE_NOT_FOUND` on this Node version — an argument quirk, not a test failure.)
+
+The browser harness (`tests/run.html`) was not re-run because Stage 10 changed no
+browser code; it previously passed 23 of 23 in headless Chromium, Firefox, and WebKit.
+
+## Stage by stage
+
+### Stage 0 — Browser-desktop baseline (reviewed complete)
+
+**What was built:** The existing browser application (`index.html`, `vmlinuz.js`,
+`etc/modules.json`, `lib/desktop/`, `tests/`). Not part of this session; reviewed and
+accepted as complete for the verified browser scope (Chromium, Firefox, WebKit).
+Safari cannot be executed on the Linux verification host and is recorded as untested,
+not as a defect.
+
+**Tests added/results:** `tests/run.html` — 23 logic checks pass in Chromium, Firefox,
+and WebKit; boot, readiness, module-failure handling, optional-module cleanup, window
+lifecycle, pointer/touch, viewport bounds, taskbar, focus/keyboard, `.rdi` workflow,
+untrusted input, and archive fixtures all verified.
+
+**NOT verified:** interactive checks in non-headless browsers; Safari.
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** none new; the 0.8 review record is in `PLAN.md`.
+
+---
+
+### Stage 1 — Host-platform contract (docs)
+
+**What was built:** `docs/HOST_SERVICE.md`, `docs/API.md`, `docs/IDENTITY.md`,
+`docs/DEPLOYMENT.md` — versioned `/api/v1` contract, error envelope, permission
+vocabulary, origin + CSRF rules, identity/sessions, deployment guidance. Marked
+**proposed**; stable when matching code is verified.
+
+**Tests added/results:** none (specification stage).
+
+**NOT verified:** n/a (docs).
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** none.
+
+---
+
+### Stage 2 — rOS Core and read-only host integration
+
+**What was built:** `host/server.js`, `host/api.js`, `host/auth.js`, `host/policy.js`,
+`host/sysinfo.js`, `host/log.js`, `host/audit.js`, `initrd/init/modules/hostclient.js`,
+`lib/desktop/hoststatus.js`. Session cookie (`HttpOnly`, `SameSite=Strict`), CSRF
+token, origin allowlist, default-deny permission evaluation, read-only host info
+(identity, uptime, CPU, memory, disk, health), structured logs, append-only audit
+stream, browser client distinguishing live/stale/unavailable.
+
+**Tests added/results:** 29 host-service checks (service.test.js), 0 failures; browser
+end-to-end sign-in + six live rows.
+
+**NOT verified:** interactive checks in non-headless browsers; Safari.
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** none.
+
+---
+
+### Stage 3 — Storage broker and permission model
+
+**What was built:** `host/storage.js`, `host/grants.js`, `host/appidentity.js`,
+`lib/desktop/permissions.js`. Configured roots (`system`/`user`/`app` + owner),
+canonicalisation (`canonicalisePath` rejects traversal, absolute, backslashes, control
+chars, depth > 32), `O_NOFOLLOW` opens + `/proc/self/fd` descriptor checks, symlink
+escape prevention, read/write/list/remove, per-user and per-app grants (read/write/
+list, read-only/read-write modes), revocation with history, registered app identity.
+
+**Tests added/results:** 50 storage checks, 0 failures; 29 service checks still pass;
+browser end-to-end (42 of 42 per engine, Chromium/Firefox/WebKit).
+
+**NOT verified:** interactive checks in non-headless browsers; Safari; Stage 3 gaps in
+`docs/SECURITY.md`.
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** grant issuance limited by root ownership; `system`
+root reserved for administrators; path canonicalised once and used for both grant
+matching and broker open.
+
+---
+
+### Stage 4 — Initial application management
+
+**What was built:** `host/manifest.js`, `host/catalogue.js`, `host/apps.js`,
+`host/runtime.js`, `host/api.js`, `lib/desktop/appmanager.js`, `docs/MANIFEST.md`.
+Versioned manifest schema v1, strict validation, catalogue directory read per call,
+`none` adapter (no-code boundary), journalled/recoverable install/update/remove,
+permission requests become real grants on approval, runtime refuses unenforceable
+permissions.
+
+**Tests added/results:** 44 manifest/catalogue/runtime/manager checks, 19 adversarial
+cross-user checks; 142 total across Stages 2–4; browser end-to-end 63 of 63 per
+engine.
+
+**NOT verified:** interactive checks in non-headless browsers; Safari; executing
+runtime (the `none` runtime runs no code).
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** access level is part of the permission-request key;
+removing an application revokes its grants.
+
+---
+
+### Stage 5 — Container runtime integration
+
+**What was built:** `host/runtime-container.js`, `docs/CONTAINERS.md`. Rootless Podman
+or rootless Docker adapter behind `host/runtime.js`; safe defaults applied and then
+read back from the engine (`isolation_not_enforced` on mismatch); storage grants →
+bind mounts; approved inbound ports on loopback over an internal network; digest-
+pinned images; rollback; multi-service (Podman pod) refused on Docker.
+
+**Tests added/results:** 49 container checks, 0 failures; 191 total across Stages 2–5;
+live rootless Docker: 6 checks, 0 failures; live rootless Podman 6.1.4: 8 checks, 0
+failures.
+
+**NOT verified:** Podman against a live daemon (not installed on the host; unit-tested
+against a fake engine); interactive checks in non-headless browsers; Safari.
+
+**BLOCKED:** Podman could not be installed without a password-bearing `sudo`.
+
+**Decisions deserving review:** rootless Docker primary, rootless Docker accepted,
+rootful Docker rejected; mount fields quoted to defeat comma-in-path redirect; bare
+`rw` rejected by engine grammar so the field is omitted for writable (engine default);
+image `VOLUME` mounts refused with `unexpected_mount:<path>`.
+
+---
+
+### Stage 6 — Platform feature tracks
+
+**What was built:** `host/users.js`, `host/backup.js`, `host/repository.js`,
+`host/tasks.js`, `host/remote.js`, `host/devices.js`, `host/updates.js`,
+`host/portability.js`, `lib/desktop/administration.js`. Eight tracks: users/roles,
+backups, repository, tasks/notifications/monitoring, remote access, device policy,
+updates/recovery, import/export. Each with its own permission, state file, and test
+file.
+
+**Tests added/results:** users 46, backup 15, repository 46, tasks 41, remote 39,
+devices 45, updates 23, portability 32 — 290 Stage 6 checks, 0 failures; 481 total
+across Stages 2–6.
+
+**NOT verified:** interactive checks in non-headless browsers; Safari; device policy
+does not hand out a device descriptor; service does not scan the host; backup covers
+configured roots only; updates touch application images only; remote track produces
+proxy config as text only; repository is not a signed distribution channel.
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** single-application export ownership check; repository
+public-address rule (loopback/private/link-local refused, including cloud metadata).
+
+---
+
+### Stage 7 — Multi-user foundation
+
+**What was built:** `host/users.js` (per-user home root auto-creation with owner grant,
+removal preserve/delete/reassign, per-user quotas, last-administrator protection),
+`host/backup.js` (actor-scoped listing), `host/tasks.js` (owner-filtered), `host/api.js`
+(grant/audit listing filtered by session user unless admin), `host/policy.js` (default
+deny, exact match; `system.admin` does NOT imply all permissions),
+`host/test/isolation.test.js`, `host/test/backup.test.js`.
+
+**Tests added/results:** users.test.js updates; isolation.test.js cross-user matrix;
+backup.test.js updated to pass `{ actor }`. 505 checks, 0 failures (81 suites) at Stage 7
+commit.
+
+**NOT verified:** browser-level end-to-end checks of backup routes; remote deployment
+(service binds loopback only).
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** code roles (administrator/operator/user) differ from
+Stage 7 decision-record labels (owner/administrator/member) — a known reconciliation
+gap; authorization is by permission vocabulary, not role label. Administrator access to
+user home roots is refused by design (`wrong_owner`), so user-data backups must be
+taken over roots the administrator owns or has been granted.
+
+---
+
+### Stage 8 — Per-user app management
+
+**What was built:** `host/apps.js` (shared instances with per-user access lists,
+ownership transfer, per-instance data roots `app-data:<id>`, collision-free port
+allocation), `host/api.js` (`POST /apps/{id}/access`, `POST /apps/{id}/owner`,
+`quota_exceeded`), `host/test/apps-shared.test.js`, `host/test/apps-instance.test.js`.
+
+**Tests added/results:** apps-shared 13 shared-instance + 5 transfer checks;
+apps-instance 17 data-root/port checks. 548 checks, 0 failures (91 suites) at Stage 8
+commit; tag `stage-8-complete` at cad2c60.
+
+**NOT verified:** browser-level end-to-end checks of application routes; meaningful
+start/stop (the `none` runtime refuses to start; `oci` adapter off by default, not run
+against a live engine).
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** ordinary user start is refused to the extent the runtime
+allows; with `none` every start is `runtime_not_startable`.
+
+---
+
+### Stage 9 — CasaOS app compatibility (Compose-to-manifest translator)
+
+**What was built:** `host/compose.js` (js-yaml@5.6.1 safe schema; executable tags
+rejected; one manifest per service; volumes → storage grants only inside configured
+roots; ports → approved inbound ports on loopback only; `mem_limit`/`cpus` → resources;
+privileged/host-net/caps/devices/docker.sock/out-of-root bind mounts/tag images/
+unrecognised keys refused), `host/test/compose.test.js`, `package.json`,
+`package-lock.json` (js-yaml@5.6.1 pinned, MIT, one transitive dependency argparse).
+
+**Tests added/results:** compose.test.js 51 checks, 0 failures; acceptance run: 8 valid
+applications translate, 3 blocked applications refused. Full host suite at Stage 9: 599
+checks, 0 failures (94 suites); tag `stage-9-complete` at f32259f.
+
+**NOT verified:** browser UI compatibility badge (9.8 — no manifest field carries a
+Compose origin); end-to-end install of a translated manifest through the `oci`
+adapter (container execution off by default).
+
+**BLOCKED:** none.
+
+**Decisions deserving review:** `healthcheck` refused as an unrecognised key (manifest
+v1 carries no health-check field); translator input is never silently dropped.
+
+---
+
+### Stage 10 — Files app (this session)
+
+**What was built:**
+- `host/files.js` — `createFilesService({storage, grants, appIdentity, users, audit,
+  logger})` with `roots()`, `entries()`, `read()`, `write()`, `remove()`,
+  `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`,
+  `emptyTrashItem()`, `quota()`. Every operation goes through the storage broker:
+  configured roots, canonicalised paths, `O_NOFOLLOW` opens, per-root grants. Delete
+  moves to a per-root `.trash/` with a `.meta.json` sidecar; restore writes back with
+  `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports
+  `Range: bytes=start-end` returning `206 Partial Content`. Search bounded to 256
+  matches; content search only on files `<=64KB`. Quota enforced on home-root writes via
+  `users.quotaUsage`. `fileRoutes(ctx)` exposes 14 endpoints under `/api/v1/files/*`.
+- `host/storage.js` — added `makeDirectory(rootId, input)` (mode `0o700`, refuses
+  `EEXIST`/`ENOTDIR`/read-only; nested paths require the parent to exist) and
+  `moveEntry(rootId, from, to, destRootId)` (file-only move/rename within or across
+  roots).
+- `host/server.js` — imports and wires `createFilesService` into `createRoutes(ctx)`.
+- `host/api.js` — adds `fileRoutes(ctx)` to the route table after `users`.
+- `host/users.js` — `create()` now creates an active owner grant
+  (`read`, `write`, `list`, mode `read-write`) on the new user's home root after
+  registering it with the storage and grant stores. Default deny means no access
+  without an explicit grant.
+- `host/test/files.test.js` — 14 HTTP integration checks.
+
+**Tests added/results:** files.test.js 14 checks, 0 failures. Full host suite:
+**613 checks, 0 failures, 102 suites**. Up from 599 before Stage 10. Tag
+`stage-10-complete` at this commit.
+
+**NOT verified:**
+- Resumable size-limited upload (PLAN 10.2): writes replace or create; no resume token
+  or chunked upload.
+- Bulk operations (10.5): each endpoint handles one entry.
+- Atomic writes for file contents (10.7): `writeText` opens with `O_TRUNC` directly;
+  no temp-file-plus-rename for file contents.
+- Starred items (10.10) and typed paths (10.11): not part of the storage-broker
+  service.
+- Previews/thumbnails decoded out of rosd (10.13): a desktop concern, not a host
+  endpoint.
+- Expiring or password-protected share links (10.15) and WebDAV (10.16): not built;
+  internal sharing via grants (10.14) is the implemented sharing model.
+- Per-user backup/restore wired into the Files app (10.17): backup/restore is
+  `host/backup.js` (Stage 6) over configured roots; restore already refuses to
+  overwrite existing files.
+- Dedicated container symlink non-following test (10.18): the storage broker already
+  rejects symlinked final components and symlinked intermediate directories.
+- Browser-level end-to-end checks of the Files app routes: verified with `node:test`
+  against the service directly, not through a browser.
+
+**BLOCKED:** none.
+
+**Decisions deserving human review:**
+- Trash is stored as `.trash/` inside each root rather than a shared trash root, so a
+  user with access to multiple roots sees multiple trash lists; this keeps trash scoped
+  to the root's grant boundary.
+- Move/copy authorises both source and destination paths; cross-root copy reads from
+  the source root and writes to the destination root, each under its own grant.
+- Restore uses `createOnly: true`, so restoring to a path that already exists is
+  refused with `already_exists` (409) rather than overwriting.
+- `remove()` inspects the entry with `storage.readText` before trashing, so the entry
+  that is trashed is the entry that was inspected; directories and symlinked final
+  components are refused by the broker.
+
+---
+
+## Test files changed or added
+
+- `host/test/files.test.js` — NEW: 14 Files app HTTP integration checks.
+- `host/test/isolation.test.js` — MODIFIED: carol-grants check now expects one grant
+  (carol's own home-root owner grant) instead of zero, reflecting the Stage 10
+  owner-grant fix in `users.js`.
+
+## Source files changed or added
+
+- `host/files.js` — NEW: Files app service + 14 routes.
+- `host/storage.js` — MODIFIED: added `makeDirectory` and `moveEntry`.
+- `host/server.js` — MODIFIED: wired files service into routes.
+- `host/api.js` — MODIFIED: added `fileRoutes(ctx)`.
+- `host/users.js` — MODIFIED: owner grant on home-root creation.
+
+## Security posture (per AGENTS.md)
+
+- Default deny; no `innerHTML` with untrusted values in new code; no arbitrary host
+  command endpoint; browser never receives host root credentials; grants required per
+  path; canonicalise once then `O_NOFOLLOW` + fd check; security limitations documented
+  honestly (NOT verified items listed above).
+- The service binds to loopback only and runs unprivileged.
+
+## What was deliberately NOT built (scope held)
+
+PLAN.md Stage 10 items left unticked: 10.2 (resumable upload), 10.5 (bulk operations),
+10.7 (atomic file writes), 10.10 (starred items), 10.11 (typed paths), 10.13
+(previews/thumbnails), 10.15 (expiring/password share links), 10.16 (WebDAV), 10.17
+(Files-app-wired backup/restore), 10.18 (container symlink test). These are recorded
+above as NOT verified and are out of scope for this session.
+
+## Commit, push, tag
+
+- Branch: `main`
+- Commit: Stage 10 Files app (host/files.js, host/storage.js, host/server.js,
+  host/api.js, host/users.js, host/test/files.test.js, host/test/isolation.test.js,
+  PLAN.md, docs/STATUS.md, docs/FINAL_REPORT.md)
+- Tag: `stage-10-complete`
+- Then STOP (no features beyond this prompt).

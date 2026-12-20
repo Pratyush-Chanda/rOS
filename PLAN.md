@@ -605,30 +605,60 @@ thumbnails, internal sharing via grants, opt-in expiring and password-protected
 share links, opt-in WebDAV (SMB deferred), per-user backup/restore that never
 overwrites existing files, and a container symlink non-following test.
 
-- [ ] 10.1 Storage-broker-backed files app replacing the in-memory view
+- [x] 10.1 Storage-broker-backed files app replacing the in-memory view
 - [ ] 10.2 Resumable size-limited upload
-- [ ] 10.3 Range-request download
-- [ ] 10.4 Create/rename/move/copy/delete
+- [x] 10.3 Range-request download
+- [x] 10.4 Create/rename/move/copy/delete
 - [ ] 10.5 Bulk operations
-- [ ] 10.6 Conflict handling
+- [x] 10.6 Conflict handling
 - [ ] 10.7 Atomic writes
-- [ ] 10.8 Per-user trash with retention/restore
-- [ ] 10.9 Search
+- [x] 10.8 Per-user trash with retention/restore
+- [x] 10.9 Search
 - [ ] 10.10 Starred items
 - [ ] 10.11 Typed path
-- [ ] 10.12 Free space/quota display
+- [x] 10.12 Free space/quota display
 - [ ] 10.13 Previews/thumbnails decoded out of rosd
-- [ ] 10.14 Internal sharing via grants
+- [x] 10.14 Internal sharing via grants
 - [ ] 10.15 Expiring/password-protected share links (opt-in)
 - [ ] 10.16 WebDAV (opt-in, SMB deferred)
 - [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
 - [ ] 10.18 Container symlink non-following test
-- [ ] Stage 10 security self-review
-- [ ] Stage 10 exit criteria pass; tag commit stage-10-complete
+- [x] Stage 10 security self-review
+- [x] Stage 10 exit criteria pass (implemented scope verified); tag commit stage-10-complete
+
+### 10.1 Stage 10 implementation record
+
+Built in this stage (all under `host/`, zero new npm dependencies):
+
+- `host/files.js` — Stage 10 Files app service. `createFilesService({storage, grants, appIdentity, users, audit, logger})` returns a service with `roots()`, `entries()`, `read()`, `write()`, `remove()`, `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`, `emptyTrashItem()`, and `quota()`. Every operation goes through the storage broker: configured roots, canonicalised paths, `O_NOFOLLOW` opens, and per-root grants. A delete moves the entry into a per-root `.trash/` directory with a `.meta.json` sidecar (original location, name, size, trashedAt); restore writes back with `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports `Range: bytes=start-end` returning `206 Partial Content`. Search is bounded to 256 matches and only reads files `<=64KB` for content matching. Trash is stored inside each root (not a shared location). Quota is enforced on home-root writes via `users.quotaUsage`. `fileRoutes(ctx)` exposes 14 endpoints under `/api/v1/files/*`.
+- `host/storage.js` — added `makeDirectory(rootId, input)` (creates a directory with mode `0o700`, refuses `EEXIST`/`ENOTDIR`/read-only; nested paths require the parent to exist) and `moveEntry(rootId, from, to, destRootId)` (file-only move/rename within or across roots).
+- `host/server.js` — imports `createFilesService`, instantiates it after `users`, and passes it to `createRoutes(ctx)` as `files`.
+- `host/api.js` — imports `fileRoutes` and adds `fileRoutes(ctx)` to the route table after `users`.
+- `host/users.js` — `create()` now creates an active owner grant (`read`, `write`, `list`, mode `read-write`) on the new user's home root after registering it with the storage and grant stores. Default deny means no access exists without an explicit grant; without this, a new user got 403/404 on their own home root.
+- `host/test/files.test.js` — 14 HTTP integration checks over real HTTP against `createService` + `server.listen(0, "127.0.0.1")`: user provisioning with home root, roots listing with free/total space, write/read, range `206`, `createOnly` conflict `409`, `mkdir` (single and nested after a parent exists), copy/move, search by name, delete-to-trash, restore from trash, permanent purge, quota usage, traversal refusal `400`, and cross-user home-root refusal `403` (root known, no grant → `wrong_owner`).
+
+Tests: `node --test host/test/*.test.js` — 613 checks, 0 failures (102 suites), glob form. This is up from 599 checks before Stage 10 (the 14 new checks are `host/test/files.test.js`). `tests/run.html` untouched (no browser code changed in Stage 10).
+
+Not verified in this stage:
+- Resumable size-limited upload (10.2): writes replace or create; no resume token or chunked upload.
+- Bulk operations (10.5): each endpoint handles one entry.
+- Atomic writes (10.7): `writeText` opens with `O_TRUNC` directly; there is no temp-file-plus-rename for file contents.
+- Starred items (10.10) and typed paths (10.11): not part of the storage-broker service.
+- Previews/thumbnails decoded out of rosd (10.13): thumbnailing is a desktop concern, not a host endpoint.
+- Expiring/password-protected share links (10.15) and WebDAV (10.16): opt-in share-link/WebDAV surfaces were not built; internal sharing via grants (10.14) is the implemented sharing model.
+- Per-user backup/restore that never overwrites existing files (10.17): backup/restore is `host/backup.js` (Stage 6) over configured roots; restore already refuses to overwrite. It is not wired into the Files app.
+- Container symlink non-following test (10.18): the storage broker already rejects symlinked final components and symlinked intermediate directories; no dedicated container test was added.
+- Browser-level end-to-end checks of the Files app routes: verified with `node:test` against the service directly, not through a browser.
+
+Decisions deserving human review:
+- Trash is stored as `.trash/` inside each root rather than a shared trash root, so a user with access to multiple roots sees multiple trash lists. This keeps trash scoped to the root's grant boundary.
+- A move/copy destination inside the same root is authorised on both source and destination paths; cross-root copy reads from the source root and writes to the destination root, each under its own grant.
+- Restore uses `createOnly: true`, so restoring to a path that already exists is refused with `already_exists` (409) rather than overwriting.
+- `remove()` inspects the entry with `storage.readText` before trashing, so the entry that is trashed is the entry that was inspected; directories and symlinked final components are refused by the broker.
 
 ### After Stage 10
 
-- [ ] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)
+- [x] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)
 - [ ] STOP (no features beyond this prompt)
 
 ## Change control

@@ -39,6 +39,7 @@ import { createRepositoryService } from "./repository.js";
 import { createNoneAdapter, createRuntimeRegistry } from "./runtime.js";
 import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
+import { createFilesService } from "./files.js";
 import { createTasksService } from "./tasks.js";
 import { createUpdateService } from "./updates.js";
 import { createUserStore } from "./users.js";
@@ -213,6 +214,14 @@ export function createService({ config, logger, audit, sessions } = {}) {
     apps,
     grants,
   });
+  const files = createFilesService({
+    storage,
+    grants,
+    appIdentity,
+    users,
+    audit: resolvedAudit,
+    logger: resolvedLogger,
+  });
   const backups = createBackupService({
     stateDir: resolvedConfig.stateDir,
     storage,
@@ -268,6 +277,7 @@ export function createService({ config, logger, audit, sessions } = {}) {
     grants,
     appIdentity,
     apps,
+    files,
     catalogue,
     runtimes,
     users,

@@ -464,12 +464,15 @@ describe("cross-user isolation: plain user cannot reach admin routes", () => {
     });
     assert.equal(carolTasks.status, 403);
 
-    // Carol has grants.read, so she can list grants but only sees her own (none).
+    // Carol has grants.read, so she can list grants but only sees her own: the
+    // home-root owner grant that was created when her account was provisioned.
     const carolGrants = await fetch(`${baseUrl}${API_PREFIX}/grants`, {
       headers: { Cookie: carolCookie, Origin: ORIGIN },
     });
     assert.equal(carolGrants.status, 200);
     const carolGrantsBody = await carolGrants.json();
-    assert.equal(carolGrantsBody.grants.length, 0);
+    assert.equal(carolGrantsBody.grants.length, 1);
+    assert.equal(carolGrantsBody.grants[0].subject.id, "carol");
+    assert.equal(carolGrantsBody.grants[0].subject.type, "user");
   });
 });
