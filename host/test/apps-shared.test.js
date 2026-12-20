@@ -269,6 +269,40 @@ describe("Stage 8.2: shared instances with per-user access", () => {
     assert.equal(stopped.body.app.state, "stopped");
   });
 
+  it("lists owned apps with ?mine and shared apps with ?shared", async () => {
+    // cara installs her own application over her own root.
+    const installed = await call(baseUrl, cara, "POST", "/apps/cara-app/install", {});
+    assert.equal(installed.status, 201, JSON.stringify(installed.body));
+    assert.equal(installed.body.app.owner, CARA);
+
+    const mine = await call(baseUrl, cara, "GET", "/apps?mine=1");
+    assert.equal(mine.status, 200, JSON.stringify(mine.body));
+    const mineIds = mine.body.apps.map((app) => app.id);
+    assert.ok(mineIds.includes("cara-app"));
+    assert.ok(!mineIds.includes("shared-app"));
+
+    const shared = await call(baseUrl, cara, "GET", "/apps?shared=1");
+    assert.equal(shared.status, 200, JSON.stringify(shared.body));
+    const sharedIds = shared.body.apps.map((app) => app.id);
+    assert.ok(sharedIds.includes("shared-app"));
+    assert.ok(!sharedIds.includes("cara-app"));
+
+    const all = await call(baseUrl, cara, "GET", "/apps");
+    assert.equal(all.status, 200, JSON.stringify(all.body));
+    const allIds = all.body.apps.map((app) => app.id);
+    assert.ok(allIds.includes("cara-app"));
+    assert.ok(allIds.includes("shared-app"));
+
+    // dan owns nothing and was never shared an application.
+    const danMine = await call(baseUrl, dan, "GET", "/apps?mine=1");
+    assert.equal(danMine.status, 200);
+    assert.deepEqual(danMine.body.apps, []);
+
+    const danShared = await call(baseUrl, dan, "GET", "/apps?shared=1");
+    assert.equal(danShared.status, 200);
+    assert.deepEqual(danShared.body.apps, []);
+  });
+
   it("does not let the shared user manage the shared instance", async () => {
     const decided = await call(baseUrl, cara, "POST", "/apps/shared-app/permissions", {
       decisions: [{ key: "storage:shared::read-only", decision: "approved" }],

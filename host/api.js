@@ -841,8 +841,17 @@ export function createRoutes(ctx) {
       method: "GET",
       path: `${API_PREFIX}/apps`,
       permission: "apps.read",
-      handler: ({ session }) => {
-        const visible = apps.list().filter((app) => mayUseApp(session, app));
+      handler: ({ session, query }) => {
+        const mine = query.get("mine") !== null;
+        const shared = query.get("shared") !== null;
+        const visible = apps.list().filter((app) => {
+          const usable = mayUseApp(session, app);
+          if (!usable) return false;
+          if (mine && shared) return usable;
+          if (mine) return app.owner === session.user;
+          if (shared) return app.owner !== session.user;
+          return usable;
+        });
         return json({ apps: visible.map(appView) });
       },
     },
