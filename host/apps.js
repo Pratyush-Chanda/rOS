@@ -247,7 +247,22 @@ export function createAppManager({
    * Install an application from the catalogue.
    * Returns { ok: true, app } or { ok: false, reason, detail }.
    */
-  async function install({ id, owner, actor = null }) {
+  /**
+   * Normalise an access list: strings only, non-empty, de-duplicated, order kept.
+   */
+  function normalizeAccess(access) {
+    if (!Array.isArray(access)) return [];
+    const seen = new Set();
+    const result = [];
+    for (const name of access) {
+      if (typeof name !== "string" || name.length === 0 || seen.has(name)) continue;
+      seen.add(name);
+      result.push(name);
+    }
+    return result;
+  }
+
+  async function install({ id, owner, actor = null, isAdmin = false, access = [] }) {
     const entry = catalogue.get(id);
     if (!entry) return { ok: false, reason: "not_in_catalogue" };
     const manifest = entry.manifest;
@@ -272,6 +287,10 @@ export function createAppManager({
       manifest,
       state: "installing",
       owner,
+      // Only an administrator may install a shared instance: its access list names
+      // the additional users who may start, stop, and view it. A personal
+      // installation (isAdmin false) has no access list beyond its owner.
+      access: isAdmin ? normalizeAccess(access) : [],
       identityId: manifest.id,
       installedAt: timestamp,
       updatedAt: timestamp,
@@ -519,6 +538,52 @@ export function createAppManager({
   }
 
   /**
+   * May the caller use this application? An administrator or the owner may, and so
+   * may anyone the instance has been shared with. Using an application means
+   * starting, stopping, and viewing it. Managing it (updates, rollback, removal,
+   * and permission decisions) stays owner-or-administrator only.
+   *
+   * The manager enforces this itself rather than relying on the route layer, so a
+   * new caller cannot reach another user's application by accident.
+   */
+  function mayUseApp(stored, actor, isAdmin) {
+    if (isAdmin) return true;
+    if (stored.owner === actor) return true;
+    return Boolean(actor) && Array.isArray(stored.access) && stored.access.includes(actor);
+  }
+
+  /**
+   * Share an installed application with additional users, or unshare it from
+   * them. The access list names users who may start, stop, and view the
+   * application without owning it. Only an administrator or the owner may change
+   * the list.
+   */
+  function setAccess({ id, actor = null, isAdmin = false, add = [], remove = [] }) {
+    const state = load();
+    const stored = findRecord(state, id);
+    if (!stored) return { ok: false, reason: "not_found" };
+    if (!mayActOn(stored, actor, isAdmin)) return { ok: false, reason: "not_owner" };
+
+    const access = new Set((Array.isArray(stored.access) ? stored.access : []));
+    for (const name of add) {
+      if (typeof name === "string" && name.length > 0) access.add(name);
+    }
+    for (const name of remove) {
+      if (typeof name === "string" && name.length > 0) access.delete(name);
+    }
+    stored.access = [...access];
+    save(state);
+    audit?.record({
+      actor,
+      action: "app.access",
+      object: `app:${id}`,
+      decision: "allowed",
+      reason: `add=${JSON.stringify([...add].filter((entry) => typeof entry === "string" && entry.length > 0))} remove=${JSON.stringify([...remove].filter((entry) => typeof entry === "string" && entry.length > 0))}`,
+    });
+    return { ok: true, app: stored };
+  }
+
+  /**
    * Decide the pending permission requests of an application.
    * decisions: [{ key, decision }] where decision is "approved" or "denied".
    */
@@ -590,7 +655,7 @@ export function createAppManager({
     const state = load();
     const stored = findRecord(state, id);
     if (!stored) return { ok: false, reason: "not_found" };
-    if (!mayActOn(stored, actor, isAdmin)) {
+    if (!mayUseApp(stored, actor, isAdmin)) {
       return { ok: false, reason: "not_owner" };
     }
     if (stored.state === "running") return { ok: true, app: stored };
@@ -621,7 +686,7 @@ export function createAppManager({
     const state = load();
     const stored = findRecord(state, id);
     if (!stored) return { ok: false, reason: "not_found" };
-    if (!mayActOn(stored, actor, isAdmin)) {
+    if (!mayUseApp(stored, actor, isAdmin)) {
       return { ok: false, reason: "not_owner" };
     }
     const adapter = runtimes.adapter(stored.runtime.kind);
@@ -714,6 +779,8 @@ export function createAppManager({
     start,
     stop,
     health,
+    mayUseApp,
+    setAccess,
     recover,
     list,
     get,

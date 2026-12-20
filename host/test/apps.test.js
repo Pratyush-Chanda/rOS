@@ -361,7 +361,7 @@ describe("application manager", () => {
   });
 
   it("refuses to start while a request is pending", async () => {
-    const result = await manager.start({ id: "demo" });
+    const result = await manager.start({ id: "demo", actor: "admin" });
     assert.equal(result.ok, false);
     assert.equal(result.reason, "permissions_pending");
   });
@@ -406,7 +406,7 @@ describe("application manager", () => {
   });
 
   it("refuses to start a runtime that runs no code", async () => {
-    const result = await manager.start({ id: "demo" });
+    const result = await manager.start({ id: "demo", actor: "admin" });
     assert.equal(result.ok, false);
     assert.equal(result.reason, "runtime_not_startable");
   });

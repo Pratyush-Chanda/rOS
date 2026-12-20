@@ -630,7 +630,13 @@ export function createUserStore({
       }
       if (apps) {
         for (const app of apps.list()) {
-          if (app && app.owner === name && app.state === "running") {
+          // A user's running applications include the ones they own and the shared
+          // instances they have access to; disabling the user stops them all.
+          if (
+            app &&
+            app.state === "running" &&
+            (app.owner === name || (Array.isArray(app.access) && app.access.includes(name)))
+          ) {
             apps.stop({ id: app.id, actor: "system", isAdmin: true }).catch(() => {});
           }
         }

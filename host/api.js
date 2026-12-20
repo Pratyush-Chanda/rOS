@@ -126,6 +126,9 @@ function appView(app) {
     summary: app.summary ?? null,
     state: app.state,
     owner: app.owner,
+    // Users the instance is shared with, beyond its owner. An empty list means a
+    // personal installation: only its owner (and an administrator) may use it.
+    access: app.access ?? [],
     runtime: app.runtime?.kind ?? "none",
     installedAt: app.installedAt ?? null,
     updatedAt: app.updatedAt ?? null,
@@ -158,6 +161,12 @@ function appView(app) {
 function mayManageApp(session, app) {
   if (isAdmin(session)) return true;
   return app.owner === session.user;
+}
+
+/** May the caller use this application? Owner, administrator, or anyone it is shared with. */
+function mayUseApp(session, app) {
+  if (mayManageApp(session, app)) return true;
+  return Array.isArray(app.access) && app.access.includes(session.user);
 }
 
 /** Does the session carry the administrator permission? */
@@ -833,7 +842,7 @@ export function createRoutes(ctx) {
       path: `${API_PREFIX}/apps`,
       permission: "apps.read",
       handler: ({ session }) => {
-        const visible = apps.list().filter((app) => isAdmin(session) || app.owner === session.user);
+        const visible = apps.list().filter((app) => mayUseApp(session, app));
         return json({ apps: visible.map(appView) });
       },
     },
@@ -844,7 +853,7 @@ export function createRoutes(ctx) {
       handler: ({ session, params }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         return json({ app: appView(app) });
       },
     },
@@ -876,6 +885,9 @@ export function createRoutes(ctx) {
           id: params.id,
           owner: session.user,
           actor: session.user,
+          // Only an administrator may install a shared instance with an access
+          // list. A personal installation has no access list beyond its owner.
+          isAdmin: isAdmin(session),
         });
         if (!result.ok) return appError(result.reason, result.detail);
         return json({ app: appView(result.app) }, 201);
@@ -933,7 +945,7 @@ export function createRoutes(ctx) {
       handler: async ({ session, params }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         const result = await apps.start({
           id: params.id,
           actor: session.user,
@@ -950,7 +962,7 @@ export function createRoutes(ctx) {
       handler: async ({ session, params }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         const result = await apps.stop({
           id: params.id,
           actor: session.user,
@@ -967,7 +979,7 @@ export function createRoutes(ctx) {
       handler: async ({ session, params }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         const result = await apps.health(params.id);
         if (!result.ok) return appError(result.reason, result.detail);
         return json({ id: params.id, state: result.state, health: result.health });
@@ -980,7 +992,7 @@ export function createRoutes(ctx) {
       handler: ({ session, params }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         return json({ app: params.id, permissions: app.permissions ?? [] });
       },
     },
@@ -991,7 +1003,7 @@ export function createRoutes(ctx) {
       handler: ({ session, params, body }) => {
         const app = apps.get(params.id);
         if (!app) return json({ error: "not_found" }, 404);
-        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        if (!mayUseApp(session, app)) return json({ error: "permission_denied" }, 403);
         const result = apps.decidePermissions({
           id: params.id,
           decisions: body?.decisions,
@@ -1000,6 +1012,24 @@ export function createRoutes(ctx) {
         });
         if (!result.ok) return appError(result.reason, result.detail);
         return json({ app: params.id, results: result.results, permissions: result.app.permissions ?? [] });
+      },
+    },
+    {
+      // Stage 8.2: share an installed application with additional users, or
+      // unshare it from them. Access-listed users may start, stop, and view the
+      // instance; they cannot manage it.
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/access`,
+      permission: "apps.manage",
+      handler: ({ session, params, body }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const add = Array.isArray(body?.add) ? body.add : [];
+        const remove = Array.isArray(body?.remove) ? body.remove : [];
+        const result = apps.setAccess({ id: params.id, actor: session.user, isAdmin: isAdmin(session), add, remove });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
       },
     },
   ];
