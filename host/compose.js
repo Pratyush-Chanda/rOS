@@ -6,15 +6,16 @@
  * container, starts a service, or hands anything to a runtime; Compose is never run.
  *
  * Every value in the Compose document is untrusted input. The document is parsed with
- * js-yaml's default schema, which rejects executable tags such as !!js/function, so the
- * parser cannot instantiate application code from the document. Keys the translator
- * does not recognise are refused, as are privileged mode, host networking, added
- * capabilities, devices, the Docker socket, images named by tag instead of digest,
- * build-from-source, the root user, port ranges, non-loopback publication, and bind
- * mounts outside configured storage roots.
+ * the js-yaml safe schema, which rejects executable tags such as !!js/function, so the
+ * parser cannot instantiate application code from the document. The document size is
+ * bounded (compose_too_large above the limit), and keys the translator does not
+ * recognise are refused, as are privileged mode, host networking, added capabilities,
+ * devices, the Docker socket, images named by tag instead of digest, build-from-source,
+ * the root user, port ranges, non-loopback publication, and bind mounts outside
+ * configured storage roots.
  */
 
-import { load as loadYaml } from "js-yaml";
+import { load as loadYaml } from "./vendor/js-yaml.js";
 import { validateManifest } from "./manifest.js";
 
 const APP_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -22,6 +23,11 @@ const PORT = /^(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|6
 const IMAGE_DIGEST = /^[a-zA-Z0-9][a-zA-Z0-9._/-]*@sha256:[a-f0-9]{64}$/;
 const MEMORY = /^\d+[kKmMgG]?$/;
 const LOOPBACK_HOST = new Set(["127.0.0.1", "localhost"]);
+
+// Compose documents are configuration, not data: a megabyte is far more than any
+// realistic document needs, and the cap stops a huge document from consuming parser
+// memory before validation ever sees it.
+const MAX_COMPOSE_BYTES = 1024 * 1024;
 
 // Recognised top-level keys. Anything else is refused.
 const DOCUMENT_KEYS = new Set(["version", "services"]);
@@ -355,6 +361,9 @@ export function translateCompose(input, { storageRoots = [] } = {}) {
 
   let document;
   if (isString(input)) {
+    if (Buffer.byteLength(input, "utf8") > MAX_COMPOSE_BYTES) {
+      return refuse("compose_too_large", null);
+    }
     try {
       document = loadYaml(input);
     } catch (error) {
@@ -365,7 +374,11 @@ export function translateCompose(input, { storageRoots = [] } = {}) {
   } else {
     return refuse("invalid_compose", "a Compose document string or parsed object");
   }
-  if (document === null || document === undefined) {
+  if (document === undefined) {
+    // An empty document parses to nothing at all: not a usable Compose document.
+    return refuse("invalid_compose", null);
+  }
+  if (document === null) {
     return refuse("empty_compose", null);
   }
   if (!isPlainObject(document)) {
