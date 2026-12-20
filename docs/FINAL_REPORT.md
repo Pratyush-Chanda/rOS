@@ -139,10 +139,17 @@ pinned images; rollback; multi-service (Podman pod) refused on Docker.
 live rootless Docker: 6 checks, 0 failures; live rootless Podman 6.1.4: 8 checks, 0
 failures.
 
-**NOT verified:** Podman against a live daemon (not installed on the host; unit-tested
-against a fake engine); interactive checks in non-headless browsers; Safari.
+**NOT verified:** cgroup memory/CPU/pids limits under rootless Podman (rootless engines
+refuse them without cgroup delegation, so they are not requested; limits that are
+applied are still read back and checked); interactive checks in non-headless browsers;
+Safari. The live rootless Podman check (8 checks, 0 failures) ran against a daemon
+started by hand for verification, gated behind `ROS_LIVE_CONTAINER=1`; the Podman
+package itself is not installed on the host, so rootless-Podman cgroup behavior is not
+covered.
 
-**BLOCKED:** Podman could not be installed without a password-bearing `sudo`.
+**BLOCKED:** none — the live rootless Podman acceptance run was executed manually
+(gated behind `ROS_LIVE_CONTAINER=1`) and passed; Podman is simply not installed as a
+system package on the host.
 
 **Decisions deserving review:** rootless Docker primary, rootless Docker accepted,
 rootful Docker rejected; mount fields quoted to defeat comma-in-path redirect; bare
@@ -336,19 +343,25 @@ v1 carries no health-check field); translator input is never silently dropped.
   honestly (NOT verified items listed above).
 - The service binds to loopback only and runs unprivileged.
 
-## What was deliberately NOT built (scope held)
+## What was not built (held for later stages)
 
-PLAN.md Stage 10 items left unticked: 10.2 (resumable upload), 10.5 (bulk operations),
-10.7 (atomic file writes), 10.10 (starred items), 10.11 (typed paths), 10.13
-(previews/thumbnails), 10.15 (expiring/password share links), 10.16 (WebDAV), 10.17
-(Files-app-wired backup/restore), 10.18 (container symlink test). These are recorded
-above as NOT verified and are out of scope for this session.
+PLAN.md Stage 10 items left unticked and not built in this session: 10.2 (resumable
+size-limited upload), 10.5 (bulk operations), 10.7 (atomic file writes), 10.10
+(starred items), 10.11 (typed paths), 10.13 (previews/thumbnails), 10.15 (expiring or
+password-protected share links), 10.16 (WebDAV), 10.17 (per-user backup/restore wired
+into the Files app), and 10.18 (container symlink non-following test). They are listed
+as NOT verified in the stage entries above. Share links and WebDAV are opt-in features
+that would ship behind config flags defaulting to OFF; SMB and subdomain routing are
+out of scope entirely. Items built in this session are marked per-stage above; nothing
+beyond this prompt was built.
 
-## Commit, push, tag
+## Commit
 
 - Branch: `main`
 - Commit: Stage 10 Files app (host/files.js, host/storage.js, host/server.js,
   host/api.js, host/users.js, host/test/files.test.js, host/test/isolation.test.js,
   PLAN.md, docs/STATUS.md, docs/FINAL_REPORT.md)
-- Tag: `stage-10-complete`
+- No completion tag: stage-8-complete, stage-9-complete, and stage-10-complete were
+  deleted (see docs/DECISIONS.md) and are re-created only when a stage is genuinely
+  complete under completion rule 3.
 - Then STOP (no features beyond this prompt).

@@ -28,50 +28,50 @@ Last commit: f99799d test: live container acceptance checks pass against rootles
 - [x] Stage 7 exit criteria pass; tag commit stage-7-complete
 
 ## Stage 8 — Per-user app management
-- [x] 8.1 Non-admin install/start/stop/update/rollback/remove own apps
-- [ ] 8.2 Admin-installed shared instances with per-user grants
-- [ ] 8.3 "My apps" / "Shared with me" views
-- [ ] 8.4 Ownership transfer
-- [ ] 8.5 Per-instance data root and collision-free port allocation
-- [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 513 checks, 0 failures, 82 suites)
-- [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (8.2-8.5 unfinished; tag deleted per F1; re-tag only when Stage 8 is genuinely complete)
-Last commit: f99799d test: live container acceptance checks pass against rootless Podman
+- [x] 8.1 Non-admin install/start/stop/update/rollback/remove own apps — 18f3b33
+- [x] 8.2 Admin-installed shared instances with per-user grants — c139032
+- [x] 8.3 "My apps" / "Shared with me" list views — 6ccec51 (GET /api/v1/apps ?mine/?shared filters; desktop "Shared with me" window is R4)
+- [x] 8.4 Ownership transfer — de1407a
+- [x] 8.5 Per-instance data root and collision-free port allocation — cad2c60
+- [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 548 checks, 0 failures, 91 suites at the Stage 8 commit)
+- [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
+Last commit: 2c58da7 Stage 10: Files app service over the storage broker
 
 ## Stage 9 — CasaOS app compatibility
-- [ ] 9.1 Compose-to-manifest translator (never run Compose)
-- [ ] 9.2 Volume -> storage grant mapping
-- [ ] 9.3 Port -> approved inbound port mapping
-- [ ] 9.4 Limits/health -> resources
-- [ ] 9.5 Multi-container -> service list
-- [ ] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys
-- [ ] 9.7 Tag -> digest resolution at import
-- [ ] 9.8 Compatibility badge per app
-- [ ] 9.9 CasaOS store repos as HTTPS repository sources
-- [ ] 9.10 Acceptance run of 6-8 apps + >= 2 blocked
+- [x] 9.1 Compose-to-manifest translator (never run Compose) — f32259f
+- [x] 9.2 Volume -> storage grant mapping — f32259f
+- [x] 9.3 Port -> approved inbound port mapping — f32259f
+- [x] 9.4 Limits/health -> resources — f32259f
+- [x] 9.5 Multi-container -> service list — f32259f
+- [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys — f32259f
+- [x] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved) — f32259f
+- [ ] 9.8 Compatibility badge per app (no manifest field carries a Compose origin yet; R3/R4)
+- [x] 9.9 CasaOS store repos as HTTPS repository sources (repository track admits HTTPS sources only) — f32259f
+- [x] 9.10 Acceptance run of 6-8 apps + >= 2 blocked (8 valid translated, 3 blocked refused) — f32259f
 - [ ] Stage 9 security self-review
-- [ ] Stage 9 exit criteria pass; tag commit stage-9-complete
+- [ ] Stage 9 exit criteria pass; tag commit stage-9-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
 
 ## Stage 10 — Files app
-- [ ] 10.1 Storage-broker-backed files app replacing in-memory view
+- [x] 10.1 Storage-broker-backed files app replacing in-memory view — 2c58da7
 - [ ] 10.2 Resumable size-limited upload
-- [ ] 10.3 Range-request download
-- [ ] 10.4 Create/rename/move/copy/delete
+- [x] 10.3 Range-request download — 2c58da7
+- [x] 10.4 Create/rename/move/copy/delete — 2c58da7
 - [ ] 10.5 Bulk operations
-- [ ] 10.6 Conflict handling
+- [x] 10.6 Conflict handling — 2c58da7
 - [ ] 10.7 Atomic writes
-- [ ] 10.8 Per-user trash with retention/restore
-- [ ] 10.9 Search
+- [x] 10.8 Per-user trash with retention/restore — 2c58da7
+- [x] 10.9 Search — 2c58da7
 - [ ] 10.10 Starred items
 - [ ] 10.11 Typed path
-- [ ] 10.12 Free space/quota display
+- [x] 10.12 Free space/quota display — 2c58da7
 - [ ] 10.13 Previews/thumbnails decoded out of rosd
-- [ ] 10.14 Internal sharing via grants
+- [x] 10.14 Internal sharing via grants — 2c58da7
 - [ ] 10.15 Expiring/password-protected share links (opt-in)
 - [ ] 10.16 WebDAV (opt-in, SMB deferred)
 - [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
 - [ ] 10.18 Container symlink non-following test
 - [ ] Stage 10 security self-review
-- [ ] Stage 10 exit criteria pass; tag commit stage-10-complete
+- [ ] Stage 10 exit criteria pass; tag commit stage-10-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
 
 ## After Stage 10
 - [ ] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)

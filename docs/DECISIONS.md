@@ -108,3 +108,9 @@ Decisions deserving human review: none new — the administrator access boundary
 - Options: (a) keep the stage-8-complete tag on the 8.1 scope; (b) delete it and only tag when every Stage 8 item is DONE or BLOCKED with a recorded reason.
 - Choice: (b).
 - Reason: PLAN.md still shows 8.2-8.5 unstarted and the "Stage 8 exit criteria pass" box unticked. A completion tag on incomplete work contradicts the stage completion rule, so the tag was removed locally and from origin and will be re-created only when Stage 8 is genuinely complete. The underlying 8.1 implementation and its security review remain committed on main.
+
+### 2026-12-20 | Completion tags deleted | stage-8-complete, stage-9-complete, stage-10-complete
+
+- Options: (a) keep completion tags on commits that carry implementation records; (b) delete them and re-create only when each stage is genuinely complete under completion rule 3.
+- Choice: (b).
+- Reason: stage-8-complete (cad2c60), stage-9-complete (f32259f), and stage-10-complete (2c58da7) existed locally and on origin while PROGRESS.md showed Stage 8.2–8.5, all of Stage 9, and all of Stage 10 unfinished, and browser end-to-end checks of the new routes were not done. The tags contradicted the stage completion rule, so they were deleted locally and from origin. The underlying commits remain on main. Tags will be re-created at R7 only when code is reachable (API route wired plus desktop control where user-facing), tests exist including adversarial cases, the suite is green, and PROGRESS.md is ticked with the commit hash.
