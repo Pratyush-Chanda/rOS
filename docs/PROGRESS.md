@@ -12,7 +12,7 @@ Tracks every task for Stages 7-10. Mark DONE only when implementation + verifica
 - [x] Stage 6 eight platform feature tracks (users.js, backup.js, repository.js, tasks.js, remote.js, devices.js, updates.js, portability.js)
 - [x] Stage 6 Administration window for desktop (lib/desktop/administration.js)
 - [x] Stage 6 review record (6.9) recorded in PLAN.md
-Last commit: 18f3b33 feat: Stage 8.1 per-user application management over HTTP
+Last commit: f99799d test: live container acceptance checks pass against rootless Podman
 
 ## Stage 7 — Multi-user foundation
 - [x] 7.1 Capability matrix for three roles (administrator/operator/user)
@@ -35,7 +35,7 @@ Last commit: 18f3b33 feat: Stage 8.1 per-user application management over HTTP
 - [ ] 8.5 Per-instance data root and collision-free port allocation
 - [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 513 checks, 0 failures, 82 suites)
 - [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (8.2-8.5 unfinished; tag deleted per F1; re-tag only when Stage 8 is genuinely complete)
-Last commit: ba98d04 docs: Stage 8 security self-review and review record
+Last commit: f99799d test: live container acceptance checks pass against rootless Podman
 
 ## Stage 9 — CasaOS app compatibility
 - [ ] 9.1 Compose-to-manifest translator (never run Compose)
