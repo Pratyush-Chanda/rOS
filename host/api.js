@@ -130,6 +130,12 @@ function appView(app) {
     // personal installation: only its owner (and an administrator) may use it.
     access: app.access ?? [],
     runtime: app.runtime?.kind ?? "none",
+    // Stage 8.5: the instance's private storage root (app-data:<id>) and the
+    // inbound ports it claims exclusively. Both travel with the instance on
+    // ownership transfer and are released when the instance is removed.
+    storageRootId: app.storageRootId ?? null,
+    dataRoot: app.dataRoot ?? null,
+    allocatedPorts: app.allocatedPorts ?? [],
     installedAt: app.installedAt ?? null,
     updatedAt: app.updatedAt ?? null,
     failureReason: app.failureReason ?? null,

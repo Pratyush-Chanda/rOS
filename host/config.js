@@ -52,6 +52,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxResponseBytes: 8388608,
     ratePerMinute: 120,
   },
+  // Stage 8.5: ports claimed by application instances are checked for mutual
+  // collision so two instances can never publish the same inbound port. When a
+  // range is set, claimed ports must fall inside it; null leaves the full
+  // ephemeral range available, still collision-checked between instances.
+  ports: { range: null },
 });
 
 const LOG_LEVELS = ["debug", "info", "warn", "error"];
@@ -249,6 +254,27 @@ export function validateConfig(raw) {
   requireInteger(merged.limits.maxResponseBytes, "limits.maxResponseBytes", { min: 1024, max: 64 * 1024 * 1024 });
   requireInteger(merged.limits.ratePerMinute, "limits.ratePerMinute", { min: 1, max: 100000 });
 
+  // Stage 8.5: the operator-imposed port range, if any.
+  const ports = { range: null };
+  const rawPorts = merged.ports;
+  if (rawPorts !== undefined) {
+    if (!isPlainObject(rawPorts)) {
+      throw new Error('Configuration value "ports" must be an object');
+    }
+    const range = rawPorts.range;
+    if (range !== undefined && range !== null) {
+      if (!Array.isArray(range) || range.length !== 2) {
+        throw new Error('Configuration value "ports.range" must be [min, max] or null');
+      }
+      requireInteger(range[0], "ports.range[0]", { min: 1, max: 65535 });
+      requireInteger(range[1], "ports.range[1]", { min: 1, max: 65535 });
+      if (range[0] > range[1]) {
+        throw new Error('Configuration value "ports.range" must satisfy min <= max');
+      }
+      ports.range = [range[0], range[1]];
+    }
+  }
+
   return {
     host: merged.host,
     port: merged.port,
@@ -261,6 +287,7 @@ export function validateConfig(raw) {
     runtimes: { oci: validateOci(merged.runtimes?.oci) },
     session: { ...merged.session },
     limits: { ...merged.limits },
+    ports,
     // The Stage 6 sections are validated as objects here. Each track validates its
     // own keys when it builds its service, so a malformed key is reported by the
     // track rather than by this file.

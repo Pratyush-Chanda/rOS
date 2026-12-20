@@ -46,6 +46,10 @@ function isPlainObject(value) {
  *               identity that a grant can name.
  * storageRoots: the configured roots, used to check that a requested root exists and
  *               that the application may use it.
+ * storage:      the storage broker, used to register a private data root for each
+ *               installed instance (Stage 8.5).
+ * ports:        port-allocation configuration, e.g. { range: [min, max] }; claimed
+ *               inbound ports are collision-checked between instances.
  */
 export function createAppManager({
   stateDir,
@@ -53,13 +57,16 @@ export function createAppManager({
   runtimes,
   grants,
   appIdentity,
+  storage,
   storageRoots = [],
+  ports = {},
   logger = null,
   audit = null,
   now = () => new Date(),
 } = {}) {
   const file = path.join(stateDir, "applications.json");
   const rootById = new Map(storageRoots.map((root) => [root.id, root]));
+  const portRange = ports && Array.isArray(ports.range) ? ports.range : null;
 
   function load() {
     let text;
@@ -210,6 +217,86 @@ export function createAppManager({
     return access === "read-write" ? [...WRITE_ACTIONS] : [...READ_ACTIONS];
   }
 
+  // --- Stage 8.5: per-instance data roots and collision-free ports ----------
+
+  /**
+   * The storage root private to one installed instance.
+   * Every installation gets its own app-root under the state directory, owned by
+   * the application id, so two instances of the same application never share
+   * data and a shared instance's data stays with the instance, not with a user.
+   */
+  function dataRootId(id) {
+    return `app-data:${id}`;
+  }
+
+  function dataRootPath(id) {
+    return path.join(stateDir, "app-data", id);
+  }
+
+  function provisionDataRoot(id) {
+    const rootId = dataRootId(id);
+    if (storage && storage.root(rootId)) return { ok: true, root: storage.root(rootId) };
+    const directory = dataRootPath(id);
+    fs.mkdirSync(directory, { recursive: true });
+    if (!storage) return { ok: true, root: null };
+    return storage.addRoot({
+      id: rootId,
+      path: directory,
+      kind: "app",
+      owner: id,
+      readOnly: false,
+      label: `Data root for ${id}`,
+    });
+  }
+
+  /**
+   * The inbound ports an application's manifest asks to publish.
+   * Manifest validation already bounds each port to 1-65535; this only collects
+   * them. A port the runtime cannot enforce is filtered out at validation time
+   * before installation reaches this point.
+   */
+  function requestedInboundPorts(manifest) {
+    const network = manifest && isPlainObject(manifest.permissions) ? manifest.permissions.network : null;
+    const ports = [];
+    if (network && Array.isArray(network.inboundPorts)) {
+      for (const port of network.inboundPorts) {
+        if (Number.isInteger(port) && port >= 1 && port <= 65535) ports.push(port);
+      }
+    }
+    return ports;
+  }
+
+  function portsCollided(state, ports, excludeId) {
+    for (const record of state.applications) {
+      if (record.id === excludeId) continue;
+      const claimed = Array.isArray(record.allocatedPorts) ? record.allocatedPorts : [];
+      for (const port of claimed) {
+        if (ports.includes(port)) return port;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Claim inbound ports for one instance. Returns { ok: true, ports } or
+   * { ok: false, reason, detail }. Ports are claimed per instance: a transfer
+   * moves the instance (and its ports) to another user, and removal releases
+   * them because the record that claimed them is deleted.
+   */
+  function allocatePorts(state, manifest, excludeId) {
+    const ports = requestedInboundPorts(manifest);
+    for (const port of ports) {
+      if (portRange !== null && (port < portRange[0] || port > portRange[1])) {
+        return { ok: false, reason: "port_outside_range", detail: port };
+      }
+    }
+    const collision = portsCollided(state, ports, excludeId);
+    if (collision !== null) {
+      return { ok: false, reason: "port_collision", detail: collision };
+    }
+    return { ok: true, ports };
+  }
+
   /**
    * Find or create the grant behind an approved request.
    */
@@ -276,6 +363,14 @@ export function createAppManager({
     const requests = checkRequests(manifest, owner);
     if (!requests.ok) return requests;
 
+    // Stage 8.5: the instance provisions a private data root and claims its
+    // inbound ports before the record exists, so a collision aborts the install
+    // before any application state is written.
+    const dataRoot = provisionDataRoot(manifest.id);
+    if (!dataRoot.ok) return dataRoot;
+    const allocation = allocatePorts(state, manifest);
+    if (!allocation.ok) return allocation;
+
     const timestamp = now().toISOString();
     const record = {
       id: manifest.id,
@@ -291,6 +386,12 @@ export function createAppManager({
       // the additional users who may start, stop, and view it. A personal
       // installation (isAdmin false) has no access list beyond its owner.
       access: isAdmin ? normalizeAccess(access) : [],
+      // Stage 8.5: the instance's own storage root (app-data:<id>) and the
+      // inbound ports it claims exclusively. Sharing is independent of ownership:
+      // the access list names who may use the instance, not who owns its data.
+      storageRootId: dataRoot.root ? dataRoot.root.id : null,
+      dataRoot: dataRoot.root ? dataRoot.root.path : null,
+      allocatedPorts: allocation.ports,
       identityId: manifest.id,
       installedAt: timestamp,
       updatedAt: timestamp,
@@ -311,7 +412,19 @@ export function createAppManager({
       reason: `version ${manifest.version}`,
     });
 
-    return finishInstall(record.id, owner, actor);
+    const result = await finishInstall(record.id, owner, actor);
+    if (!result.ok) {
+      // The install did not complete: release the ports this instance claimed
+      // so another instance can take them. The data root directory is left in
+      // place; nothing was written into it and no grant names it yet.
+      const failed = load();
+      const stored = findRecord(failed, record.id);
+      if (stored) {
+        stored.allocatedPorts = [];
+        save(failed);
+      }
+    }
+    return result;
   }
 
   /**
@@ -392,6 +505,12 @@ export function createAppManager({
     const requests = checkRequests(manifest, stored.owner);
     if (!requests.ok) return requests;
 
+    // Stage 8.5: re-claim ports for the restored version, collision-checked
+    // against the other instances (this one excluded).
+    const reallocated = allocatePorts(state, manifest, stored.id);
+    if (!reallocated.ok) return reallocated;
+    stored.allocatedPorts = reallocated.ports;
+
     // The version being left is put in the history in place of the one being
     // restored, so a rollback can itself be rolled back.
     history[history.length - 1] = {
@@ -450,6 +569,13 @@ export function createAppManager({
     }
     const requests = checkRequests(manifest, stored.owner);
     if (!requests.ok) return requests;
+
+    // Stage 8.5: the new version may claim different ports. Release the old
+    // claim and claim the new one, collision-checked against the other
+    // instances (this one excluded).
+    const reallocated = allocatePorts(state, manifest, stored.id);
+    if (!reallocated.ok) return reallocated;
+    stored.allocatedPorts = reallocated.ports;
 
     pushHistory(stored);
     stored.manifest = manifest;

@@ -195,7 +195,9 @@ export function createService({ config, logger, audit, sessions } = {}) {
     runtimes,
     grants,
     appIdentity,
+    storage,
     storageRoots: resolvedConfig.storageRoots,
+    ports: resolvedConfig.ports,
     logger: resolvedLogger,
     audit: resolvedAudit,
   });
