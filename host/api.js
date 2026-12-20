@@ -1041,5 +1041,50 @@ export function createRoutes(ctx) {
         return json({ app: appView(result.app) });
       },
     },
+    {
+      // Stage 8.4: transfer ownership of an installed application to another
+      // user. The transfer is audited and the new owner's app-count quota is
+      // re-checked at operation time.
+      method: "POST",
+      path: `${API_PREFIX}/apps/{id}/owner`,
+      permission: "apps.manage",
+      handler: async ({ session, params, body }) => {
+        const app = apps.get(params.id);
+        if (!app) return json({ error: "not_found" }, 404);
+        if (!mayManageApp(session, app)) return json({ error: "permission_denied" }, 403);
+        const newOwner = typeof body?.owner === "string" ? body.owner : null;
+        if (!newOwner) return json({ error: "invalid_input", reason: "invalid_owner" }, 400);
+        const target = users.get(newOwner);
+        if (!target) return json({ error: "not_found", reason: "unknown_user" }, 404);
+
+        // Quota is checked at operation time: the new owner may not already be at
+        // their appCount limit, because this application becomes one they own.
+        if (users) {
+          const limit = target.quota?.appCount ?? null;
+          if (limit !== null) {
+            const owned = apps.list().filter((a) => a && a.owner === newOwner).length;
+            if (owned >= limit) {
+              audit.record({
+                actor: session.user,
+                action: "app.owner.transfer",
+                object: `app:${params.id}`,
+                decision: "denied",
+                reason: "quota_exceeded",
+              });
+              return json({ error: "permission_denied", reason: "quota_exceeded" }, 403);
+            }
+          }
+        }
+
+        const result = await apps.transferOwnership({
+          id: params.id,
+          actor: session.user,
+          isAdmin: isAdmin(session),
+          newOwner,
+        });
+        if (!result.ok) return appError(result.reason, result.detail);
+        return json({ app: appView(result.app) });
+      },
+    },
   ];
 }

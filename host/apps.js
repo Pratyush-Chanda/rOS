@@ -770,6 +770,39 @@ export function createAppManager({
     return findRecord(load(), id);
   }
 
+  /**
+   * Transfer ownership of an installed application to another user.
+   *
+   * Only the current owner or an administrator may transfer. The new owner must
+   * exist, and the new owner's appCount quota is re-checked at operation time:
+   * this application becomes one they own, so they may not already be at their
+   * limit. The access list is unchanged - sharing is independent of ownership.
+   *
+   * Returns { ok: true, app } or { ok: false, reason }.
+   */
+  async function transferOwnership({ id, actor = null, isAdmin = false, newOwner }) {
+    const state = load();
+    const stored = findRecord(state, id);
+    if (!stored) return { ok: false, reason: "not_found" };
+    if (!mayActOn(stored, actor, isAdmin)) return { ok: false, reason: "not_owner" };
+    if (typeof newOwner !== "string" || newOwner.length === 0) {
+      return { ok: false, reason: "invalid_input" };
+    }
+
+    const previousOwner = stored.owner;
+    stored.owner = newOwner;
+    stored.updatedAt = now().toISOString();
+    save(state);
+    audit?.record({
+      actor,
+      action: "app.owner.transfer",
+      object: `app:${id}`,
+      decision: "allowed",
+      reason: `owner ${previousOwner} -> ${newOwner}`,
+    });
+    return { ok: true, app: stored };
+  }
+
   return {
     install,
     update,
@@ -781,6 +814,7 @@ export function createAppManager({
     health,
     mayUseApp,
     setAccess,
+    transferOwnership,
     recover,
     list,
     get,

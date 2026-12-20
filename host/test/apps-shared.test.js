@@ -434,4 +434,93 @@ describe("Stage 8.2: shared instances with per-user access", () => {
       appCount: null,
     });
   });
+
+  describe("Stage 8.4: ownership transfer", () => {
+    const TARGET = "cara-app";
+
+    before(async () => {
+      // Ensure cara-app exists and is owned by cara. The list-views test installs
+      // it earlier in this file, but make this block robust to ordering anyway.
+      const existing = await call(baseUrl, cara, "GET", `/apps/${TARGET}`);
+      if (existing.status !== 200 || existing.body.app.owner !== CARA) {
+        const installed = await call(baseUrl, cara, "POST", `/apps/${TARGET}/install`, {});
+        assert.equal(installed.status, 201, JSON.stringify(installed.body));
+        assert.equal(installed.body.app.owner, CARA);
+      }
+    });
+
+    it("lets the owner transfer their application to another user", async () => {
+      const before = await call(baseUrl, cara, "GET", `/apps/${TARGET}`);
+      assert.equal(before.status, 200);
+      assert.equal(before.body.app.owner, CARA);
+
+      const transferred = await call(baseUrl, cara, "POST", `/apps/${TARGET}/owner`, {
+        owner: DAN,
+      });
+      assert.equal(transferred.status, 200, JSON.stringify(transferred.body));
+      assert.equal(transferred.body.app.owner, DAN);
+
+      const after = await call(baseUrl, dan, "GET", `/apps/${TARGET}`);
+      assert.equal(after.status, 200);
+      assert.equal(after.body.app.owner, DAN);
+    });
+
+    it("lets an administrator transfer any application", async () => {
+      // cara-app is owned by dan; alice is an administrator and may reassign it.
+      const transferred = await call(baseUrl, admin, "POST", `/apps/${TARGET}/owner`, {
+        owner: CARA,
+      });
+      assert.equal(transferred.status, 200, JSON.stringify(transferred.body));
+      assert.equal(transferred.body.app.owner, CARA);
+    });
+
+    it("refuses a non-owner from transferring", async () => {
+      // cara-app is owned by cara; dan is neither the owner nor an administrator.
+      const result = await call(baseUrl, dan, "POST", `/apps/${TARGET}/owner`, {
+        owner: ADMIN,
+      });
+      assert.equal(result.status, 403);
+      assert.equal(result.body.error.code, "permission_denied");
+    });
+
+    it("refuses transfer to an unknown user", async () => {
+      // cara-app is owned by cara; no user named "no-such-user" exists.
+      const result = await call(baseUrl, cara, "POST", `/apps/${TARGET}/owner`, {
+        owner: "no-such-user",
+      });
+      assert.equal(result.status, 404);
+      assert.equal(result.body.error.reason, "unknown_user");
+    });
+
+    it("refuses transfer when the new owner is at their app-count quota", async () => {
+      // cara-app is owned by cara; dan installs dan-app, so dan owns one app.
+      const installed = await call(baseUrl, dan, "POST", "/apps/dan-app/install", {});
+      assert.equal(installed.status, 201, JSON.stringify(installed.body));
+
+      // Limit dan to one application. dan already owns dan-app, so she is at it.
+      const limited = await call(baseUrl, admin, "PUT", "/users/dan/quota", {
+        storageBytes: null,
+        appCount: 1,
+      });
+      assert.equal(limited.status, 200, JSON.stringify(limited.body));
+
+      // cara transfers cara-app to dan: dan would own two, over the limit.
+      const result = await call(baseUrl, cara, "POST", `/apps/${TARGET}/owner`, {
+        owner: DAN,
+      });
+      assert.equal(result.status, 403, JSON.stringify(result.body));
+      assert.equal(result.body.error.code, "permission_denied");
+      assert.equal(result.body.error.reason, "quota_exceeded");
+
+      // Ownership did not change.
+      const still = await call(baseUrl, cara, "GET", `/apps/${TARGET}`);
+      assert.equal(still.status, 200);
+      assert.equal(still.body.app.owner, CARA);
+
+      await call(baseUrl, admin, "PUT", "/users/dan/quota", {
+        storageBytes: null,
+        appCount: null,
+      });
+    });
+  });
 });
