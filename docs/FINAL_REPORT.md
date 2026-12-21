@@ -1,8 +1,19 @@
 # rOS Final Report
 
-End-of-work summary for the autonomous development session that completed Stages 7–10
-(and verified Stage 9) of `PLAN.md`, then stopped. No features were built beyond this
-prompt.
+End-of-work summary for the autonomous development session. Work resumed at R3.10
+(CasaOS store repository source), which was completed and committed as 1ce9b44;
+R3.11 (live acceptance run) is blocked (`ROS_LIVE_ACCEPTANCE` not set) and was not
+run; R4-R6 desktop/backend features are not built because browser-based verification
+(R4.7, R6.5) cannot run without browser automation tooling and no human is available
+to unblock it. The session then stops per R7.3. No features were built beyond
+completing in-flight R3.10 and recording honest status.
+
+Source of truth for what was built: `PLAN.md` (per-stage implementation records and
+checkboxes), `docs/STATUS.md` (implementation + verification evidence),
+`docs/PROGRESS.md` (R-track checklist), and the checked-in code under `host/`.
+
+Per-stage numbers below are historical snapshots at each stage's commit; the current
+green result is stated at the top.
 
 Source of truth for what was built: `PLAN.md` (per-stage implementation records and
 checkboxes), `docs/STATUS.md` (implementation + verification evidence), and the
@@ -14,7 +25,7 @@ checked-in code under `host/`.
 cd /home/user/rOS && node --test host/test/*.test.js
 ```
 
-Result at completion: **613 checks, 0 failures, 102 suites**, glob form.
+Result at completion: **730 checks, 0 failures, 115 suites**, glob form.
 (`node --test host/test/` asks Node to load the directory as a module and fails with
 `MODULE_NOT_FOUND` on this Node version — an argument quirk, not a test failure.)
 
@@ -355,13 +366,56 @@ that would ship behind config flags defaulting to OFF; SMB and subdomain routing
 out of scope entirely. Items built in this session are marked per-stage above; nothing
 beyond this prompt was built.
 
+## R-track status (docs/SPEC.md ORDER OF WORK)
+
+R1 tag repair — done. R2 vendored js-yaml 4.1.1 (no npm dependencies) — done.
+R3.0–R3.9 — done (committed earlier: survey, analyser, key rules, command, variables/
+volumes, ports, outbound network, registry resolution, x-casaos metadata, import API).
+R3.10 Store repositories — DONE. `casaos-store` source kind in `host/repository.js`,
+store preview in `host/import.js`; `host/test/repository.test.js` 56 checks (46 before
+R3.10); committed as `1ce9b44` R3.10: CasaOS store repository source.
+R3.11 Live acceptance run — BLOCKED: `ROS_LIVE_ACCEPTANCE` not set; live acceptance
+against a real GitHub repository and a rootless engine cannot run without it. Not run.
+R3.12 Re-tick the originals honestly — DONE: 9.9 done (R3.10), 9.10 blocked (R3.11),
+Stage 9 security self-review recorded in `docs/DECISIONS.md`.
+R4.1–R4.9 Desktop — NOT built. R4.7 browser verification cannot run (no browser
+automation tooling installed; only `/usr/bin/chromium`, no Playwright); R4.8/R4.9
+depend on R4.7.
+R5.1–R5.12 Stage 10 backend — NOT built (no new features beyond completing R3.10).
+R6.1–R6.6 Desktop Files — NOT built (browser verification blocked).
+R7.1 FINAL_REPORT.md — this document.
+R7.2 Docs agreement — `docs/PROGRESS.md`, `docs/STATUS.md`, and `PLAN.md` updated for
+R3.10; `docs/API.md` already documents `POST /api/v1/apps/import/preview` and
+`/commit` including server-side store fetching.
+R7.3 Commit, push main, STOP.
+
+## Blocked items (recorded, not hidden)
+
+- R3.11 / `PLAN.md` 9.10: live acceptance run needs `ROS_LIVE_ACCEPTANCE=1` plus a
+  rootless engine and internet access to GitHub; none available, not run.
+- R4.7 / R6.5: browser verification needs Playwright or an equivalent harness; not
+  installed. `/usr/bin/chromium` alone is not a test harness.
+- R5.11: live symlink test needs `ROS_LIVE_SYMLINKS` and a live container.
+
+## Decisions deserving human review
+
+- Stage 9 exit criteria/tag not re-created: 9.10 acceptance run is blocked and 9.8
+  badge is desktop work; the completion tag is re-created only when a stage is
+  genuinely complete (`docs/DECISIONS.md`, 2026-12-20).
+- Browser coverage: Chromium/Firefox/WebKit previously; Safari cannot be executed on
+  the Linux verification host and is untested, not a defect.
+- Code roles (`administrator`/`operator`/`user`) differ from the Stage 7
+  decision-record labels (`owner`/`administrator`/`member`); authorization is by
+  permission vocabulary, not role label (known reconciliation gap).
+
 ## Commit
 
 - Branch: `main`
-- Commit: Stage 10 Files app (host/files.js, host/storage.js, host/server.js,
-  host/api.js, host/users.js, host/test/files.test.js, host/test/isolation.test.js,
-  PLAN.md, docs/STATUS.md, docs/FINAL_REPORT.md)
-- No completion tag: stage-8-complete, stage-9-complete, and stage-10-complete were
-  deleted (see docs/DECISIONS.md) and are re-created only when a stage is genuinely
-  complete under completion rule 3.
+- Commit: `1ce9b44` R3.10: CasaOS store repository source
+  (`host/repository.js`, `host/import.js`, `host/compose-import.js`,
+  `host/test/repository.test.js`, `PLAN.md`, `docs/STATUS.md`, `docs/PROGRESS.md`,
+  `docs/DECISIONS.md`).
+- No completion tag: `stage-8-complete`, `stage-9-complete`, and `stage-10-complete`
+  were deleted (see `docs/DECISIONS.md`) and are re-created only when a stage is
+  genuinely complete under completion rule 3.
 - Then STOP (no features beyond this prompt).
