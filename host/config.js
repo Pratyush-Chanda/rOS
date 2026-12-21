@@ -37,6 +37,7 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Stage 6: empty by default; each feature track adds its own keys.
   backups: {},
   repository: {},
+  registryAllowlist: ["docker.io", "ghcr.io", "lscr.io", "quay.io"],
   tasks: {},
   remote: {},
   devices: {},
@@ -275,6 +276,17 @@ export function validateConfig(raw) {
     }
   }
 
+  // Stage 9: registries trusted to resolve image tags to digests. Every entry
+  // is a registry host name; images from any other registry are refused.
+  const REGISTRY_NAME = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$/;
+  const rawAllowlist = merged.registryAllowlist;
+  const allowlist = Array.isArray(rawAllowlist) ? [...rawAllowlist] : [...DEFAULT_CONFIG.registryAllowlist];
+  for (const entry of allowlist) {
+    if (typeof entry !== "string" || !REGISTRY_NAME.test(entry)) {
+      throw new Error(`Configuration value "registryAllowlist" contains an invalid registry: ${String(entry)}`);
+    }
+  }
+
   return {
     host: merged.host,
     port: merged.port,
@@ -288,6 +300,7 @@ export function validateConfig(raw) {
     session: { ...merged.session },
     limits: { ...merged.limits },
     ports,
+    registryAllowlist: allowlist,
     // The Stage 6 sections are validated as objects here. Each track validates its
     // own keys when it builds its service, so a malformed key is reported by the
     // track rather than by this file.

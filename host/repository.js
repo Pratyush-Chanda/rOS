@@ -341,7 +341,7 @@ function publicLookup(hostname, options, callback) {
  * connection actually uses is checked as it is used. It sends no cookie, no
  * authorization header, and no credential of any kind.
  */
-function createSafeFetch() {
+export function createSafeFetch() {
   return function safeFetch(target, options = {}) {
     return new Promise((resolve, reject) => {
       const request = https.request(

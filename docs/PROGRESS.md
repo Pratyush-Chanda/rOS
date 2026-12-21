@@ -35,7 +35,7 @@ Last commit: f99799d test: live container acceptance checks pass against rootles
 - [x] 8.5 Per-instance data root and collision-free port allocation — cad2c60
 - [x] Stage 8 security self-review (recorded in docs/DECISIONS.md; evidence: node --test host/test/*.test.js — 548 checks, 0 failures, 91 suites at the Stage 8 commit)
 - [ ] Stage 8 exit criteria pass; tag commit stage-8-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
-Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field and security review
+Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 
 ## Stage 9 — CasaOS app compatibility
 - [x] 9.1 Compose-to-manifest translator (never run Compose) — f32259f
@@ -45,7 +45,7 @@ Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field a
 - [x] 9.5 Multi-container -> service list — f32259f
 - [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys — f32259f
 - [ ] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved) — f32259f
-- [ ] 9.8 Compatibility badge per app — manifest carries source: "compose"; desktop badge renders in R4 — 46134f8
+- [ ] 9.8 Compatibility badge per app — manifest carries source: "compose"; desktop badge renders in R4 (not yet done; blocked on R3.9 import API and R4.2 desktop badge)
 - [ ] 9.9 CasaOS store repos as HTTPS repository sources (repository track admits HTTPS sources only) — f32259f
 - [ ] 9.10 Acceptance run of 6-8 apps + >= 2 blocked (8 valid translated, 3 blocked refused) — f32259f
 - [ ] Stage 9 security self-review (docs/DECISIONS.md) — 46134f8
@@ -77,14 +77,14 @@ Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field a
 - [x] R1 tag repair
 - [x] R2 vendored js-yaml 4.1.1, no npm dependencies
 - [x] R3.0 Survey real CasaOS files before writing code — docs/design/casaos-format.md; refusal rules logged in docs/DECISIONS.md (this commit)
-- [ ] R3.1 New analyser: host/compose-import.js
-- [ ] R3.2 Key rules inside analyseCompose
-- [ ] R3.3 command support
-- [ ] R3.4 Variables and volumes
-- [ ] R3.5 Ports
-- [ ] R3.6 Outbound network
-- [ ] R3.7 Tag-to-digest resolution: host/registry.js
-- [ ] R3.8 x-casaos display metadata
+- [x] R3.1 New analyser: host/compose-import.js — 1b18689 (host/test/compose.test.js, host/test/compose-corpus.test.js, host/test/yaml-hardening.test.js)
+- [x] R3.2 Key rules inside analyseCompose — 1b18689 (host/test/compose-corpus.test.js)
+- [x] R3.3 command support — 1b18689 (host/test/compose-corpus.test.js, host/test/runtime-container.js behaviour)
+- [x] R3.4 Variables and volumes — 1b18689 (host/test/compose-corpus.test.js)
+- [x] R3.5 Ports — 1b18689 (host/test/compose-corpus.test.js)
+- [x] R3.6 Outbound network — 1b18689 (host/test/compose-corpus.test.js, host/runtime-container.js)
+- [x] R3.7 Tag-to-digest resolution: host/registry.js — b2d32e3 (host/test/registry.test.js; full suite 700 pass, 0 fail, 112 suites)
+- [x] R3.8 x-casaos display metadata — 1b18689 (host/test/compose-corpus.test.js: display metadata extraction, hostile-icon drop, architecture refusal)
 - [ ] R3.9 Import API
 - [ ] R3.10 Store repositories
 - [ ] R3.11 Live acceptance run

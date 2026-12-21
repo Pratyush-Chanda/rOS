@@ -75,6 +75,7 @@ checks); container execution stays off by default until explicitly enabled.
 | Device policy | `host/devices.js`: a device inventory, a policy layer, a separate per-subject decision layer, revocation, and a bounded history | Implemented prototype; verified by `node --test` (45 checks); it decides and records access but does not yet hand a device to a runtime |
 | Updates and recovery | `host/updates.js`: a two-step check and apply, digest pinning enforced, rollback to the previous digest, recovery points, and a bounded journal | Implemented prototype; verified by `node --test` (23 checks) |
 | Import and export | `host/portability.js`: export of application definitions and of an allow-listed configuration subset, and a two-step import that validates before it records; an application can only be exported by its owner or an administrator | Implemented prototype; verified by `node --test` (32 checks) |
+| Image registry resolution | `host/registry.js`: `parseImageReference` and `createRegistry(resolveDigest)` resolve Compose image tags to digest-pinned references (`<registry>/<repository>@sha256:<hex>`) using only `registryAllowlist` registries (`docker.io`, `ghcr.io`, `lscr.io`, `quay.io`); bearer-token challenges use fixed per-registry realms, redirects are re-validated as public addresses, the body is capped at 4 MiB with a 20 s timeout, resolutions are rate-limited at 20 per minute per user, cached for 5 minutes, and audited; `createSafeFetch` from `host/repository.js` is reused for SSRF protection | Implemented prototype; verified by `node --test host/test/registry.test.js` (26 checks, 0 failures) with a fake `fetch` |
 
 "Implemented prototype" means that code exists in the repository; it does not mean that the component has completed browser-level verification or is production-ready.
 
@@ -482,6 +483,13 @@ Run against the current checkout with Node.js v24:
 - Acceptance run (throwaway script kept outside the repository): 8 valid applications (web, db, cache, worker, proxy, api, tool, queue) translate to valid manifests, and 3 blocked applications (tag-named image, bind mount outside configured roots, privileged mode) are refused with the expected reasons.
 
 Not verified: browser UI compatibility badge rendering (plan item 9.8 — desktop work tracked in R4; manifests carry `source: "compose"` so the desktop can identify Compose-originated apps), and end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; translated output is validated by `validateManifest` instead). Neither blocks Stage 9 exit criteria; both are recorded for the final report.
+
+### Image registry resolution verification (R3.7)
+
+Run against the current checkout with Node.js v22/v24:
+
+- `node --test host/test/*.test.js` — 700 checks, 0 failures, 112 suites. The glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version. The count includes the 26 checks in `host/test/registry.test.js`: reference defaults (docker.io, the `library/` prefix for single-component repositories, `latest` when no tag is given), digest-pinned references passed through unchanged, digest taken from the `Docker-Content-Digest` header or computed as SHA-256 of the body, OCI image index / Docker manifest list digest pinning, the bearer `WWW-Authenticate` realm fetch with exactly one retry, refusal of registries not on `registryAllowlist`, refusal of bearer realms not on the fixed per-registry list (`auth.docker.io` for docker.io, `ghcr.io`, `quay.io`; lscr.io follows ghcr.io), refusal of redirects to private addresses (every hop re-validated), the 4 MiB body cap, the 20 s overall timeout, malformed-digest rejection, hostile tag strings, the 20 resolutions per minute per-user rate limit, the 5-minute in-memory cache, and a cache hit that skips re-validation. One Docker Hub live test exists behind `ROS_LIVE_REGISTRY=1` and was not run; the suite does not assume live network access.
+- `host/repository.js` still exports `isPublicAddress`, `isPublicHostname`, `isPublicIpv4`, `isPublicIpv6`; `createSafeFetch` is now exported so the registry resolver reuses the same SSRF-safe fetch (public DNS lookup, no redirect following, no credentials, size-capped body) instead of duplicating it.
 
 ### Container runtime verification (Stage 5)
 
