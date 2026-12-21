@@ -86,9 +86,9 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [x] R3.7 Tag-to-digest resolution: host/registry.js — b2d32e3 (host/test/registry.test.js; full suite 700 pass, 0 fail, 112 suites)
 - [x] R3.8 x-casaos display metadata — 1b18689 (host/test/compose-corpus.test.js: display metadata extraction, hostile-icon drop, architecture refusal)
 - [x] R3.9 Import API — host/import.js, host/api.js, host/server.js, host/apps.js (host/test/import.test.js: 20 pass, 0 fail; full suite 720 pass, 0 fail, 114 suites)
-- [ ] R3.10 Store repositories
-- [ ] R3.11 Live acceptance run
-- [ ] R3.12 Re-tick the originals honestly
+- [x] R3.10 Store repositories — `casaos-store` source kind in `host/repository.js`, store preview in `host/import.js`; `host/test/repository.test.js` 56 checks; full suite 730 pass, 0 fail.
+- [ ] R3.11 Live acceptance run — BLOCKED: `ROS_LIVE_ACCEPTANCE` not set; live acceptance against a real GitHub repository and a rootless engine cannot run without it.
+- [x] R3.12 Re-tick the originals honestly — 9.9 done (R3.10), 9.10 blocked (R3.11), Stage 9 security self-review recorded in `docs/DECISIONS.md`.
 - [ ] R4.1 Import tab: preview/commit
 - [ ] R4.2 Store tab
 - [ ] R4.3 Approval screen

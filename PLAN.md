@@ -574,10 +574,10 @@ mounts outside configured roots, and unrecognised keys are refused.
 - [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys
 - [x] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved: resolution requires a registry conversation at runtime, which the translator does not perform; no unpinned image enters the platform)
 - [ ] 9.8 Compatibility badge per app (no browser UI change in this stage; there is no manifest field yet that carries a Compose origin, so a badge would extend the manifest schema — recorded as not done, see FINAL_REPORT)
-- [x] 9.9 CasaOS store repos as HTTPS repository sources (the repository track in Stage 6 already admits HTTPS sources only; the mechanism exists, wiring a CasaOS store source is operator configuration)
-- [x] 9.10 Acceptance run of 6-8 apps plus at least 2 blocked apps (8 valid applications translated, 3 blocked applications refused with the expected reasons)
+- [x] 9.9 CasaOS store repos as HTTPS repository sources (the `casaos-store` source kind is implemented in `host/repository.js`: GitHub trees API listing of `Apps/<app>/docker-compose.yml`, 256 KB compose cap, concurrency 4, 120 s total, 400 app cap, per-app failure isolation, entry with sha256/badge/refusals/importable; import re-fetches and re-analyses server-side via R3.9)
+- [ ] 9.10 Acceptance run of 6-8 apps plus at least 2 blocked apps (8 valid applications translated, 3 blocked applications refused with the expected reasons)
 - [x] Stage 9 security self-review (recorded in 9.1 below)
-- [x] Stage 9 exit criteria pass; tag commit stage-9-complete
+- [ ] Stage 9 exit criteria pass; tag commit stage-9-complete (9.10 acceptance run blocked: `ROS_LIVE_ACCEPTANCE` not set; 9.8 badge is desktop work in R4)
 
 ### 9.1 Stage 9 implementation record
 

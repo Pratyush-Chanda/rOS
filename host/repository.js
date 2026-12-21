@@ -27,9 +27,11 @@ import dns from "node:dns";
 import fs from "node:fs";
 import https from "node:https";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 
 import { parseManifest } from "./manifest.js";
+import { analyseCompose, ARCH_FOR_NODE } from "./compose-import.js";
 import { API_PREFIX, json } from "./routes.js";
 
 /** The index schema this service understands. */
@@ -38,13 +40,36 @@ export const REPOSITORY_INDEX_SCHEMA_VERSION = 1;
 /** The largest index this service will read. */
 export const MAX_INDEX_BYTES = 5 * 1024 * 1024;
 
+/** The largest compose file a store refresh will read from a single app. */
+export const MAX_STORE_COMPOSE_BYTES = 256 * 1024;
+
 /** The number of history entries kept in the state file. */
 export const REPOSITORY_HISTORY_LIMIT = 100;
 
 /** A source id. Also the rule for a filename, because a manifest id becomes one. */
 export const SOURCE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
-const SOURCE_KINDS = Object.freeze(["local", "http"]);
+const SOURCE_KINDS = Object.freeze(["local", "http", "casaos-store"]);
+
+/** A CasaOS store source URL: https://github.com/<owner>/<repo>[/tree/<branch>] */
+const GITHUB_SOURCE_URL =
+  /^https:\/\/github\.com\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)(?:\/tree\/([A-Za-z0-9._/-]+))?\/?$/;
+
+/** A compose file offered by a CasaOS store: Apps/<app>/docker-compose.yml */
+const STORE_COMPOSE_PATH = /^Apps\/[^/]+\/docker-compose\.yml$/;
+
+/** The branch used when a store URL names none. */
+const DEFAULT_STORE_BRANCH = "main";
+
+/** At most this many apps a store refresh loads. */
+export const MAX_STORE_APPS = 400;
+/** At most this many store compose files are fetched at the same time. */
+const STORE_CONCURRENCY = 4;
+/** A store refresh stops starting new apps after this many milliseconds. */
+const STORE_TOTAL_MS = 120 * 1000;
+
+/** The host architecture, as container images name it. */
+const HOST_ARCH = ARCH_FOR_NODE[os.arch()] ?? os.arch();
 
 /**
  * Host names that only ever resolve inside a local network.
@@ -362,6 +387,7 @@ export function createSafeFetch() {
             }
             chunks.push(chunk);
           });
+          response.on("error", reject);
           response.on("end", () => {
             resolve({
               ok: response.statusCode >= 200 && response.statusCode < 300,
@@ -378,6 +404,138 @@ export function createSafeFetch() {
       request.end();
     });
   };
+}
+
+/**
+ * Parse the hostname out of a fetch target so it can be checked before any
+ * connection is made.
+ */
+function parseUrlHostname(target) {
+  if (typeof target === "string") {
+    let parsed;
+    try {
+      parsed = new URL(target);
+    } catch {
+      return null;
+    }
+    return parsed.hostname.replace(/^\[|\]$/g, "");
+  }
+  if (target && typeof target === "object" && typeof target.hostname === "string") {
+    return target.hostname.replace(/^\[|\]$/g, "");
+  }
+  return null;
+}
+
+/**
+ * Fetch one URL through safeFetch, returning its raw bytes. Address rules are
+ * enforced by safeFetch itself at connection time.
+ */
+async function fetchBytes(fetchImpl, target) {
+  const hostname = parseUrlHostname(target);
+  if (!hostname) throw new Error("invalid_url");
+  if (net.isIP(hostname) && !isPublicAddress(hostname)) throw new Error("address_not_public");
+  if (!net.isIP(hostname) && !isPublicHostname(hostname)) throw new Error("host_not_public");
+  const response = await fetchImpl(target, { headers: { accept: "*/*" } });
+  if (!response.ok) {
+    throw new Error(`fetch_failed_${response.status}`);
+  }
+  const text = await response.text();
+  const buffer = Buffer.from(text, "utf8");
+  if (buffer.byteLength > MAX_STORE_COMPOSE_BYTES) {
+    throw new Error("compose_too_large");
+  }
+  return buffer;
+}
+
+/**
+ * Shape one store entry from a compose file fetched from a GitHub tree.
+ */
+async function storeEntry(sourceId, owner, repo, branch, pathName, compose) {
+  const text = compose.toString("utf8");
+  const digest = crypto.createHash("sha256").update(text).digest("hex");
+  const app = pathName.split("/")[1];
+  let badge = "blocked";
+  let refusals = [];
+  let display = null;
+  const analyse = await analyseCompose(text, {
+    appId: app,
+    storageRoots: [],
+  });
+  if (analyse.ok) {
+    badge = analyse.badge;
+    refusals = (analyse.refusals || []).slice();
+    if (analyse.manifest) {
+      const runtime = analyse.manifest.runtime || {};
+      display = {
+        label: analyse.manifest.name || app,
+        summary: analyse.manifest.summary || null,
+        image: runtime.kind === "oci" ? runtime.image ?? null : null,
+        architecture: HOST_ARCH,
+      };
+    }
+  }
+  return {
+    id: `${owner}/${repo}#${branch}#${pathName}`,
+    sourceKind: "casaos-store",
+    source: sourceId,
+    sourceRepo: `${owner}/${repo}`,
+    branch,
+    path: pathName,
+    app,
+    composeSha256: digest,
+    badge,
+    refusals,
+    importable: badge !== "blocked",
+    display,
+  };
+}
+
+/**
+ * Resolve a GitHub source URL to owner, repo and branch.
+ */
+function parseStoreUrl(url) {
+  const match = GITHUB_SOURCE_URL.exec(url);
+  if (!match) return null;
+  const owner = match[1];
+  const repo = match[2];
+  const branch = match[3] ?? DEFAULT_STORE_BRANCH;
+  return { owner, repo, branch };
+}
+
+/**
+ * Concurrency gate: run `task` for each item, at most `concurrency` at a time,
+ * stopping when `stopAtMs` milliseconds have passed since start. Every task
+ * result is recorded: successes go to `ok`, failures to `fail`. A worker that
+ * is mid-fetch when the deadline passes finishes that fetch but starts no new
+ * one.
+ */
+async function limitedConcurrent(items, { concurrency, stopAtMs, task }) {
+  const results = { ok: [], fail: [] };
+  let index = 0;
+  const n = items.length;
+  const deadline = Date.now() + stopAtMs;
+
+  async function worker() {
+    while (index < n && Date.now() < deadline) {
+      const item = items[index++];
+      try {
+        const value = await task(item);
+        results.ok.push(value);
+      } catch (error) {
+        results.fail.push({
+          item,
+          error: String(error && error.message ? error.message : error),
+        });
+      }
+    }
+  }
+
+  const workers = [];
+  for (let i = 0; i < Math.min(concurrency, n); i++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+  return results;
 }
 
 /**
@@ -413,7 +571,7 @@ export function createRepositoryService({
   // --- state --------------------------------------------------------------------
 
   function emptyState() {
-    return { version: 1, sources: [], manifests: {}, history: [] };
+    return { version: 1, sources: [], storeEntries: [], manifests: {}, history: [] };
   }
 
   function load() {
@@ -439,6 +597,9 @@ export function createRepositoryService({
       state.sources = parsed.sources.filter(
         (source) => isPlainObject(source) && typeof source.id === "string",
       );
+    }
+    if (Array.isArray(parsed.storeEntries)) {
+      state.storeEntries = parsed.storeEntries.filter((entry) => isPlainObject(entry) && typeof entry.id === "string");
     }
     if (isPlainObject(parsed.manifests)) {
       state.manifests = parsed.manifests;
@@ -542,6 +703,18 @@ export function createRepositoryService({
         return { ok: false, reason: "host_not_public" };
       }
       normalisedUrl = parsed.toString();
+    } else if (kind === "casaos-store") {
+      // A store source is a GitHub repository URL:
+      // https://github.com/<owner>/<repo>[/tree/<branch>]
+      // Nothing else is accepted: a store URL is never a host path or a literal address.
+      if (typeof url !== "string" || !url.trim()) {
+        return { ok: false, reason: "invalid_url" };
+      }
+      const match = GITHUB_SOURCE_URL.exec(url.trim());
+      if (!match) {
+        return { ok: false, reason: "unsupported_scheme" };
+      }
+      normalisedUrl = url.trim();
     } else {
       // A local source is the operator's own catalogue directory. It has no URL,
       // and one is refused rather than stored, because a stored path would be a
@@ -612,6 +785,7 @@ export function createRepositoryService({
     }
 
     state.sources = state.sources.filter((entry) => entry.id !== id);
+    state.storeEntries = state.storeEntries.filter((entry) => entry.source !== id);
     for (const entry of removed) {
       pushHistory(state, {
         sourceId: id,
@@ -669,6 +843,13 @@ export function createRepositoryService({
       }
       return count;
     }
+    if (source.kind === "casaos-store") {
+      let count = 0;
+      for (const entry of state.storeEntries) {
+        if (entry.source === source.id) count += 1;
+      }
+      return count;
+    }
     let count = 0;
     for (const record of Object.values(state.manifests)) {
       if (isPlainObject(record) && record.sourceId === source.id) count += 1;
@@ -695,6 +876,22 @@ export function createRepositoryService({
         image: manifest.runtime?.kind === "oci" ? manifest.runtime.image ?? null : null,
       };
     });
+    // Store entries are importable candidates: they are not installed apps, and
+    // their id names the compose file in the store, not an installed manifest.
+    for (const entry of state.storeEntries) {
+      result.push({
+        id: entry.id,
+        version: entry.composeSha256,
+        label: entry.display?.label ?? entry.app,
+        sourceId: entry.source,
+        image: entry.display?.image ?? null,
+        store: true,
+        app: entry.app,
+        badge: entry.badge,
+        importable: entry.importable,
+        refusals: entry.refusals,
+      });
+    }
     result.sort((a, b) => a.id.localeCompare(b.id));
     return result;
   }
@@ -851,6 +1048,10 @@ export function createRepositoryService({
       return { ok: true, added: 0, updated: 0, removed: 0 };
     }
 
+    if (source.kind === "casaos-store") {
+      return refreshStore(sourceId, { actor });
+    }
+
     if (source.kind !== "http") {
       return { ok: false, reason: "invalid_kind" };
     }
@@ -914,6 +1115,125 @@ export function createRepositoryService({
     });
 
     return { ok: true, added: result.added, updated: result.updated, removed: result.removed };
+  }
+
+  /**
+   * Refresh a CasaOS store source: enumerate compose files from a GitHub tree,
+   * fetch each one, analyse it, and store an entry per app.
+   *
+   * A store entry is not a manifest: it is an import candidate. The compose file
+   * is re-fetched and re-analysed server-side at import time (R3.9), so the entry
+   * only records what was seen at refresh time.
+   *
+   * Returns { ok: true, added, failures } where `added` is the number of apps
+   * successfully loaded and `failures` is the number that could not be fetched or
+   * analysed. Per-app failure never fails the whole refresh.
+   */
+  async function refreshStore(sourceId, { actor = null } = {}) {
+    const state = load();
+    const source = findSource(state, sourceId);
+    if (!source) {
+      return { ok: false, reason: "not_found" };
+    }
+    const resolved = parseStoreUrl(source.url);
+    if (!resolved) {
+      source.error = "unsupported_scheme";
+      save(state);
+      return { ok: false, reason: "unsupported_scheme" };
+    }
+
+    const { owner, repo, branch } = resolved;
+    const treeUrl = `https://api.github.com/repos/${owner}/${repo}/git/trees/${branch}?recursive=1`;
+
+    let response;
+    try {
+      response = await fetchImpl(treeUrl, {
+        headers: { accept: "application/json" },
+      });
+    } catch (error) {
+      source.error = "fetch_failed";
+      save(state);
+      return { ok: false, reason: "fetch_failed", detail: error.message };
+    }
+
+    if (!response.ok) {
+      source.error = "fetch_failed";
+      save(state);
+      return { ok: false, reason: "fetch_failed", detail: String(response.status ?? 0) };
+    }
+
+    let treeText;
+    try {
+      treeText = await response.text();
+    } catch (error) {
+      source.error = "fetch_failed";
+      save(state);
+      return { ok: false, reason: "fetch_failed", detail: "body_unreadable" };
+    }
+
+    let tree;
+    try {
+      tree = JSON.parse(treeText);
+    } catch {
+      source.error = "invalid_index";
+      save(state);
+      return { ok: false, reason: "invalid_index", detail: "invalid_json" };
+    }
+
+    if (!isPlainObject(tree) || !Array.isArray(tree.tree)) {
+      source.error = "invalid_index";
+      save(state);
+      return { ok: false, reason: "invalid_index", detail: "no_tree" };
+    }
+
+    // Collect compose paths, deduplicated by app name, capped at MAX_STORE_APPS.
+    const composePaths = [];
+    const seenApps = new Set();
+    for (const entry of tree.tree) {
+      if (!isPlainObject(entry) || entry.type !== "blob") continue;
+      if (typeof entry.path !== "string") continue;
+      if (!STORE_COMPOSE_PATH.test(entry.path)) continue;
+      const app = entry.path.split("/")[1];
+      if (seenApps.has(app)) continue;
+      seenApps.add(app);
+      composePaths.push(entry.path);
+      if (composePaths.length >= MAX_STORE_APPS) break;
+    }
+
+    const results = await limitedConcurrent(composePaths, {
+      concurrency: STORE_CONCURRENCY,
+      stopAtMs: STORE_TOTAL_MS,
+      task: async (pathName) => {
+        const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${pathName}`;
+        const compose = await fetchBytes(fetchImpl, rawUrl);
+        return storeEntry(source.id, owner, repo, branch, pathName, compose);
+      },
+    });
+
+    // Replace all store entries for this source.
+    state.storeEntries = state.storeEntries.filter((entry) => entry.source !== source.id);
+    for (const entry of results.ok) {
+      state.storeEntries.push(entry);
+    }
+
+    const added = results.ok.length;
+    const failures = results.fail.length;
+
+    source.lastRefreshedAt = now().toISOString();
+    source.error = failures > 0 && added === 0 ? "partial_failure" : null;
+    save(state);
+
+    logger?.info("Store refreshed", {
+      sourceId: source.id,
+      actor,
+      owner,
+      repo,
+      branch,
+      added,
+      failures,
+    });
+
+    return { ok: true, added, updated: 0, removed: 0, failures };
   }
 
   /**
@@ -1052,6 +1372,34 @@ export function createRepositoryService({
     return { ok: true, added, updated, removed };
   }
 
+  /**
+   * Fetch the compose file for a store entry, re-reading it from the source.
+   *
+   * Returns { ok: true, compose, entry } or { ok: false, reason }.
+   */
+  async function getStoreCompose(sourceId, appId) {
+    const state = load();
+    const source = findSource(state, sourceId);
+    if (!source || source.kind !== "casaos-store") {
+      return { ok: false, reason: "not_found" };
+    }
+    const entry = state.storeEntries.find((e) => e.source === sourceId && e.app === appId);
+    if (!entry) {
+      return { ok: false, reason: "not_found" };
+    }
+    const resolved = parseStoreUrl(source.url);
+    if (!resolved) {
+      return { ok: false, reason: "invalid_url" };
+    }
+    const rawUrl = `https://raw.githubusercontent.com/${resolved.owner}/${resolved.repo}/${resolved.branch}/${entry.path}`;
+    try {
+      const compose = await fetchBytes(fetchImpl, rawUrl);
+      return { ok: true, compose, entry };
+    } catch (error) {
+      return { ok: false, reason: "fetch_failed", detail: error.message };
+    }
+  }
+
   return {
     sources,
     addSource,
@@ -1061,6 +1409,7 @@ export function createRepositoryService({
     history,
     validateIndex,
     parseIndex,
+    getStoreCompose,
     stateFile,
   };
 }

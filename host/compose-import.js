@@ -118,7 +118,8 @@ const SUPPORTED_KEYS = new Set([
   "networks",
 ]);
 
-const ARCH_FOR_NODE = Object.freeze({ x64: "amd64", arm64: "arm64" });
+/** Map of Node process architectures to container architecture names. */
+export const ARCH_FOR_NODE = Object.freeze({ x64: "amd64", arm64: "arm64" });
 
 function isString(value) {
   return typeof value === "string";

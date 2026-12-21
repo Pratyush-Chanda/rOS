@@ -16,6 +16,8 @@ import { after, before, beforeEach, describe, it } from "node:test";
 import { createCatalogue } from "../catalogue.js";
 import {
   MAX_INDEX_BYTES,
+  MAX_STORE_APPS,
+  MAX_STORE_COMPOSE_BYTES,
   REPOSITORY_INDEX_SCHEMA_VERSION,
   createRepositoryService,
   isPublicAddress,
@@ -579,5 +581,220 @@ describe("repository address rules", () => {
     assert.equal(result.ok, false);
     assert.equal(result.reason, "host_unresolved");
     assert.equal(fetchImpl.calls.length, 0);
+  });
+});
+
+describe("repository — casaos-store sources", () => {
+  /** A compose file that passes analysis: digest-pinned image, minimal permissions. */
+  function compose(app) {
+    return `services:\n  ${app}:\n    image: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc\n`;
+  }
+
+  /** A fetch that answers the GitHub tree request and each raw compose request. */
+  function storeFetch(apps) {
+    // apps: Map<appName, { ok: boolean, status?: number, body?: string, error?: Error }>
+    const calls = [];
+    const impl = async (target, options) => {
+      calls.push({ target, options });
+      const url = new URL(target);
+      // GitHub trees API
+      if (url.hostname === "api.github.com" && url.pathname.includes("/git/trees/")) {
+        const tree = [];
+        for (const [app] of apps) {
+          tree.push({ type: "blob", path: `Apps/${app}/docker-compose.yml` });
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          text: async () => JSON.stringify({ tree }),
+        };
+      }
+      // raw.githubusercontent.com
+      // Path: /<owner>/<repo>/<branch>/Apps/<app>/docker-compose.yml
+      if (url.hostname === "raw.githubusercontent.com") {
+        const parts = url.pathname.split("/");
+        const app = parts[5];
+        const entry = apps.get(app);
+        if (!entry) {
+          return { ok: false, status: 404, headers: { get: () => null }, text: async () => "" };
+        }
+        if (entry.error) throw entry.error;
+        return {
+          ok: entry.ok,
+          status: entry.ok ? 200 : (entry.status ?? 500),
+          headers: { get: () => "text/plain" },
+          text: async () => entry.body ?? compose(app),
+        };
+      }
+      return { ok: false, status: 404, headers: { get: () => null }, text: async () => "" };
+    };
+    impl.calls = calls;
+    return impl;
+  }
+
+  it("adds a casaos-store source with a GitHub URL", () => {
+    const service = makeService();
+    const result = service.addSource({
+      id: "store",
+      kind: "casaos-store",
+      url: "https://github.com/owner/repo",
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.source.kind, "casaos-store");
+    assert.equal(result.source.url, "https://github.com/owner/repo");
+  });
+
+  it("refuses a casaos-store source that is not a GitHub URL", () => {
+    const service = makeService();
+    for (const url of [
+      "https://gitlab.com/owner/repo",
+      "http://github.com/owner/repo",
+      "https://github.com/owner", // missing repo
+      "https://example.test/index.json",
+      "file:///etc/passwd",
+    ]) {
+      const result = service.addSource({ id: "x", kind: "casaos-store", url });
+      assert.equal(result.ok, false, `${url} should be refused`);
+      assert.equal(result.reason, "unsupported_scheme", `${url} should give unsupported_scheme`);
+    }
+    // An empty URL is invalid, not an unsupported scheme.
+    const empty = service.addSource({ id: "x", kind: "casaos-store", url: "" });
+    assert.equal(empty.ok, false);
+    assert.equal(empty.reason, "invalid_url");
+  });
+
+  it("lists apps from a store refresh", async () => {
+    const apps = new Map([
+      ["notes", { ok: true, body: compose("notes") }],
+      ["clock", { ok: true, body: compose("clock") }],
+    ]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+
+    const result = await service.refresh("store", { actor: "tester" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, 2);
+
+    const listing = service.entries();
+    const notes = listing.find((entry) => entry.app === "notes");
+    assert.ok(notes, "notes should appear in the listing");
+    assert.equal(notes.store, true);
+    assert.equal(notes.importable, true);
+    assert.equal(notes.badge, "works");
+  });
+
+  it("records a per-app failure without failing the refresh", async () => {
+    const apps = new Map([
+      ["notes", { ok: true, body: compose("notes") }],
+      ["broken", { ok: false, status: 500, error: new Error("boom") }],
+      ["clock", { ok: true, body: compose("clock") }],
+    ]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+
+    const result = await service.refresh("store", { actor: "tester" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, 2);
+    // The broken app is a failure but the refresh still succeeds.
+
+    const listing = service.entries();
+    const storeEntries = listing.filter((entry) => entry.store);
+    assert.equal(storeEntries.length, 2);
+    const names = storeEntries.map((entry) => entry.app).sort();
+    assert.deepEqual(names, ["clock", "notes"]);
+  });
+
+  it("refuses a compose file over the size cap", async () => {
+    const big = `services:\n  big:\n    image: alpine@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc\n    labels:\n      padding: "${"x".repeat(MAX_STORE_COMPOSE_BYTES)}\"\n`;
+    const apps = new Map([["big", { ok: true, body: big }]]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+
+    const result = await service.refresh("store", { actor: "tester" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, 0);
+    assert.equal(service.entries().filter((entry) => entry.store).length, 0);
+  });
+
+  it("caps the number of apps loaded from one store", async () => {
+    const apps = new Map();
+    for (let i = 0; i < MAX_STORE_APPS + 10; i++) {
+      apps.set(`app${i}`, { ok: true, body: compose(`app${i}`) });
+    }
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+
+    const result = await service.refresh("store", { actor: "tester" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, MAX_STORE_APPS);
+    assert.equal(service.entries().filter((entry) => entry.store).length, MAX_STORE_APPS);
+  });
+
+  it("marks blocked apps as not importable", async () => {
+    // An image named by tag is refused by the analyser -> badge "blocked".
+    const blockedCompose = `services:\n  bad:\n    image: alpine:latest\n`;
+    const goodCompose = compose("good");
+    const apps = new Map([
+      ["bad", { ok: true, body: blockedCompose }],
+      ["good", { ok: true, body: goodCompose }],
+    ]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+
+    const result = await service.refresh("store", { actor: "tester" });
+    assert.equal(result.ok, true);
+    assert.equal(result.added, 2);
+
+    const listing = service.entries();
+    const bad = listing.find((entry) => entry.app === "bad");
+    const good = listing.find((entry) => entry.app === "good");
+    assert.equal(bad.importable, false);
+    assert.equal(bad.badge, "blocked");
+    assert.equal(good.importable, true);
+    assert.equal(good.badge, "works");
+  });
+
+  it("re-fetches the compose file for a store entry at import time", async () => {
+    const apps = new Map([["notes", { ok: true, body: compose("notes") }]]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+    await service.refresh("store", { actor: "tester" });
+
+    const { compose: fetched } = await service.getStoreCompose("store", "notes");
+    assert.equal(fetched.toString("utf8"), compose("notes"));
+
+    const treeCall = fetchImpl.calls.find((c) => c.target.includes("api.github.com"));
+    assert.ok(treeCall, "the tree endpoint was called");
+    const rawCall = fetchImpl.calls.find((c) => c.target.includes("raw.githubusercontent.com"));
+    assert.ok(rawCall, "the raw compose endpoint was called");
+    assert.ok(rawCall.target.includes("/notes/docker-compose.yml"));
+  });
+
+  it("refuses to import a store entry that does not exist", async () => {
+    const service = makeService();
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+    const result = await service.getStoreCompose("store", "missing");
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "not_found");
+  });
+
+  it("removes store entries when the source is removed", async () => {
+    const apps = new Map([["notes", { ok: true, body: compose("notes") }]]);
+    const fetchImpl = storeFetch(apps);
+    const service = makeService(fetchImpl);
+    service.addSource({ id: "store", kind: "casaos-store", url: "https://github.com/owner/repo" });
+    await service.refresh("store", { actor: "tester" });
+    assert.equal(service.entries().filter((entry) => entry.store).length, 1);
+
+    service.removeSource("store");
+    assert.equal(service.entries().filter((entry) => entry.store).length, 0);
+    assert.equal(service.sources().length, 0);
   });
 });

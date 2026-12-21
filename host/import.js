@@ -11,14 +11,17 @@
  * validation, storage-root resolution, permission requests, port claiming,
  * and the ordinary pending-grant flow.
  *
- * A preview may name a `store` source in a later stage; this stage refuses it
- * with store_not_configured rather than fetching anything from the network.
+ * A preview may name a `store` source: `{ sourceId, app }` identifies a CasaOS
+ * store entry. The compose file is re-fetched from the store source and
+ * analysed server-side before the preview is built.
  */
 
 import crypto from "node:crypto";
 
 import { analyseCompose } from "./compose-import.js";
 import { validateManifest } from "./manifest.js";
+
+const STORE_SOURCE_KIND = "casaos-store";
 
 const PREVIEW_TTL_MS = 15 * 60 * 1000;
 const MAX_PREVIEWS_PER_USER = 20;
@@ -48,6 +51,7 @@ export function createImportService({
   audit,
   config,
   fetch,
+  repository,
   now = () => Date.now(),
   logger = null,
 } = {}) {
@@ -161,25 +165,6 @@ export function createImportService({
       };
     }
 
-    // A named store source is refused here: fetching application definitions
-    // from a store is configured in the next stage (R3.10). Nothing is fetched
-    // from the network in this stage.
-    if (store) {
-      audit.record({
-        actor,
-        action: "apps.import.preview",
-        object: "preview",
-        decision: "denied",
-        reason: "store_not_configured",
-      });
-      return {
-        ok: false,
-        status: 400,
-        error: "invalid_input",
-        reason: "store_not_configured",
-      };
-    }
-
     let resolvedAppId = appId;
     if (typeof resolvedAppId !== "string" || resolvedAppId.length === 0) {
       resolvedAppId = DEFAULT_APP_ID;
@@ -191,6 +176,57 @@ export function createImportService({
         error: "invalid_input",
         reason: "invalid_app_id",
       };
+    }
+
+    // A store source names a compose file in a CasaOS store. The compose file is
+    // re-fetched from the store source and analysed server-side before the
+    // preview is built. Nothing from the caller's payload is trusted: the path
+    // and sha256 come from the store's own entry, recorded at refresh time.
+    if (store) {
+      if (!repository || typeof repository.getStoreCompose !== "function") {
+        audit.record({
+          actor,
+          action: "apps.import.preview",
+          object: "preview",
+          decision: "denied",
+          reason: "store_not_configured",
+        });
+        return {
+          ok: false,
+          status: 400,
+          error: "invalid_input",
+          reason: "store_not_configured",
+        };
+      }
+      if (!isPlainObject(store) || typeof store.sourceId !== "string" || typeof store.app !== "string") {
+        return {
+          ok: false,
+          status: 400,
+          error: "invalid_input",
+          reason: "invalid_store",
+        };
+      }
+      const fetched = await repository.getStoreCompose(store.sourceId, store.app);
+      if (!fetched.ok) {
+        audit.record({
+          actor,
+          action: "apps.import.preview",
+          object: "preview",
+          decision: "denied",
+          reason: "store_fetch_failed",
+        });
+        return {
+          ok: false,
+          status: 400,
+          error: "invalid_input",
+          reason: "store_fetch_failed",
+          detail: fetched.detail ?? null,
+        };
+      }
+      compose = fetched.compose;
+      if (typeof appId !== "string" || appId.length === 0) {
+        resolvedAppId = store.app;
+      }
     }
 
     const createdAt = now();

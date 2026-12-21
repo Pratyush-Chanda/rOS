@@ -116,6 +116,22 @@ Review scope: `host/compose.js` (the translator), the vendored parser at `host/v
 - Choice: (b).
 - Reason: `host/test/container-live.test.js` (gated behind `ROS_LIVE_CONTAINER=1`) now passes against rootless Podman 6.1.4: 8 checks, 0 failures — install an OCI application as non-admin user cara, approve its storage grant, start and stop the container, update to busybox by pinned digest and restart, roll back to alpine by digest, remove the application and its container, and stop cara's container when administrator alice disables cara. What is not verified: cgroup memory/CPU/pids limits, which rootless Podman refuses without cgroup delegation and which the adapter therefore does not request for rootless engines; limits that are applied are still read back and checked. Image digest pinning and the isolation read-back (read-only rootfs, dropped capabilities, no-new-privileges, non-root user, no host namespaces, loopback-only ports) are verified against the live engine. The Docker path remains verified separately (6 checks).
 
+### 2026-12-21 | Stage 9 security self-review (R3.10) | CasaOS store repository source
+
+Review scope: `host/repository.js` casaos-store source kind, `host/import.js` store preview handling, `host/compose-import.js` `ARCH_FOR_NODE` export.
+
+- SSRF protection: `GITHUB_SOURCE_URL` only matches `https://github.com/<owner>/<repo>[/tree/<branch>]` — non-GitHub URLs are refused at `addSource` with `unsupported_scheme`. All fetching goes through `createSafeFetch`, which uses `publicLookup` to check the address at connection time, refuses non-public addresses, sends no credentials, and does not follow redirects. `fetchBytes` additionally pre-checks the hostname before each request (`address_not_public` / `host_not_public`). Covered by tests: "refuses a casaos-store source that is not a GitHub URL" (5 URLs refused), "re-fetches the compose file for a store entry at import time" (verifies tree and raw endpoints called).
+- Size caps: `MAX_STORE_COMPOSE_BYTES` (256 KB) enforced per compose file in `fetchBytes`; `MAX_STORE_APPS` (400) caps apps per refresh; `STORE_CONCURRENCY` (4) limits concurrent fetches; `STORE_TOTAL_MS` (120 s) stops starting new apps after the deadline. Covered by tests: "refuses a compose file over the size cap", "caps the number of apps loaded from one store".
+- Per-app failure isolation: `limitedConcurrent` records every result; a failing app is recorded in `results.fail` but does not fail the refresh. Covered by test: "records a per-app failure without failing the refresh".
+- Path validation: store paths are validated with `STORE_COMPOSE_PATH = /^Apps\/[^/]+\/docker-compose\.yml$/` before fetching. The path is used only in a URL, never on the host filesystem.
+- No variable injection: compose files are fetched and analysed as-is; no variable substitution is performed by the store layer. Variable handling (`$AppID`, `$PUID`, `$PGID`, `$TZ`) is in `analyseCompose` and is already reviewed in the Stage 9 self-review.
+- Import-time re-fetch: `getStoreCompose` re-fetches the compose from the store source at preview time, so the entry's sha256 is only a refresh-time record and the actual document is re-validated by `analyseCompose` at import. Covered by test: "re-fetches the compose file for a store entry at import time".
+- Preview tokens: store previews use the same 256-bit `previewId`, 15-minute TTL, and 20-per-user limit as regular previews. Store source validation requires both `sourceId` and `app` strings.
+- Output escaping: store entries are returned as JSON through the API; no HTML rendering. Desktop badge rendering is R4 work.
+- Not verified by this review: live acceptance run against a real GitHub repository (gated by `ROS_LIVE_ACCEPTANCE=1`, not set); browser-level end-to-end checks of store entries in the listing.
+
+Decisions deserving human review: none new.
+
 ### 2026-12-19 | Stage 8 completion tag | stage-8-complete deleted; not re-created until 8.2-8.5 are done
 
 - Options: (a) keep the stage-8-complete tag on the 8.1 scope; (b) delete it and only tag when every Stage 8 item is DONE or BLOCKED with a recorded reason.
