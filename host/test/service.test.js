@@ -340,6 +340,64 @@ describe("service", () => {
     fs.rmSync(stateDirUser, { recursive: true, force: true });
   });
 
+  it("translates a Compose document into manifests over HTTP", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const compose = `services:\n  web:\n    image: nginx@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n    ports:\n      - "8080:80"\n`;
+    const response = await fetch(`${baseUrl}${API_PREFIX}/compose/translate`, {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": body.csrfToken,
+      },
+      body: JSON.stringify({ compose }),
+    });
+    assert.equal(response.status, 200);
+    const resultBody = await response.json();
+    assert.equal(resultBody.manifests.length, 1);
+    assert.equal(resultBody.manifests[0].name, "web");
+    assert.equal(resultBody.manifests[0].manifest.source, "compose");
+    assert.equal(resultBody.manifests[0].manifest.runtime.kind, "oci");
+    assert.equal(resultBody.manifests[0].manifest.runtime.image, "nginx@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+    const ports = resultBody.manifests[0].manifest.permissions.network.inboundPorts;
+    assert.deepEqual(ports, [8080]);
+  });
+
+  it("refuses an executable Compose tag over HTTP", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/compose/translate`, {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": body.csrfToken,
+      },
+      body: JSON.stringify({ compose: "services:\n  web:\n    image: nginx@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n    entrypoint: !!js/function >-\n      function () {}\n" }),
+    });
+    assert.equal(response.status, 400);
+    const errorBody = await response.json();
+    assert.equal(errorBody.error.code, "invalid_input");
+  });
+
+  it("refuses a missing Compose document over HTTP", async () => {
+    const { cookie, body } = await login(credentials.name, credentials.password);
+    const response = await fetch(`${baseUrl}${API_PREFIX}/compose/translate`, {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        Origin: ORIGIN,
+        "Content-Type": "application/json",
+        "X-CSRF-Token": body.csrfToken,
+      },
+      body: JSON.stringify({}),
+    });
+    assert.equal(response.status, 400);
+    const errorBody = await response.json();
+    assert.equal(errorBody.error.reason, "invalid_compose");
+  });
+
   describe("user quota", () => {
     const ORIGIN_USER = "http://localhost:8001";
 

@@ -24,6 +24,7 @@ import {
 import { backupRoutes } from "./backup.js";
 import { deviceRoutes } from "./devices.js";
 import { portabilityRoutes } from "./portability.js";
+import { translateCompose } from "./compose.js";
 import { remoteRoutes } from "./remote.js";
 import { repositoryRoutes } from "./repository.js";
 import { tasksRoutes } from "./tasks.js";
@@ -141,6 +142,10 @@ function appView(app) {
     updatedAt: app.updatedAt ?? null,
     failureReason: app.failureReason ?? null,
     provenance: app.provenance ?? null,
+    // Stage 9: how the application definition entered the platform (for example
+    // "compose" for a translated CasaOS/Compose document). Informational only:
+    // never an authorization boundary.
+    source: app.manifest?.source ?? null,
     rollbackAvailable: Array.isArray(app.history) && app.history.length > 0,
     previousVersion: Array.isArray(app.history) && app.history.length > 0
       ? app.history[app.history.length - 1].version
@@ -1092,6 +1097,36 @@ export function createRoutes(ctx) {
         });
         if (!result.ok) return appError(result.reason, result.detail);
         return json({ app: appView(result.app) });
+      },
+    },
+    {
+      // Stage 9: translate a CasaOS/Compose application definition into one or
+      // more rOS application manifests. Translation only: nothing is installed,
+      // and no container is started. Installing a translated manifest still
+      // requires apps.manage and the ordinary installation and permission flow.
+      method: "POST",
+      path: `${API_PREFIX}/compose/translate`,
+      permission: "apps.read",
+      handler: ({ session, body }) => {
+        const compose = typeof body?.compose === "string" ? body.compose : null;
+        if (compose === null) {
+          return json({ error: "invalid_input", reason: "invalid_compose" }, 400);
+        }
+        const result = translateCompose(compose, {
+          storageRoots: config?.storageRoots ?? [],
+        });
+        if (!result.ok) {
+          return json(
+            { error: "invalid_input", reason: result.reason, detail: result.detail ?? null },
+            400,
+          );
+        }
+        return json({
+          manifests: result.services.map((service) => ({
+            name: service.name,
+            manifest: service.manifest,
+          })),
+        });
       },
     },
   ];

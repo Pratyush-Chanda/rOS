@@ -342,9 +342,17 @@ ros.hostclient = {
     return this.request(APP_ENDPOINTS.runtimes);
   },
 
-  /** List the installed applications. */
-  async listApps() {
-    return this.request(APP_ENDPOINTS.apps);
+  /** List the installed applications.
+   * options.mine: only the caller's own installations (default).
+   * options.shared: installations shared with the caller.
+   * Both: every installation the caller may use.
+   */
+  async listApps({ mine = true, shared = false } = {}) {
+    const query = new URLSearchParams();
+    if (mine) query.set("mine", "1");
+    if (shared) query.set("shared", "1");
+    const path = query.toString() ? `${APP_ENDPOINTS.apps}?${query.toString()}` : APP_ENDPOINTS.apps;
+    return this.request(path);
   },
 
   /** One installed application. */
@@ -410,6 +418,37 @@ ros.hostclient = {
       method: "POST",
       body: { decisions: Array.isArray(decisions) ? decisions : [] },
     });
+  },
+
+  /** Share one installed application with additional users, or unshare them. */
+  async setAppAccess(id, { add = [], remove = [] } = {}) {
+    return this.request(
+      `${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/access`,
+      { method: "POST", body: { add: Array.isArray(add) ? add : [], remove: Array.isArray(remove) ? remove: [] } },
+    );
+  },
+
+  /** Transfer ownership of one installed application to another user. */
+  async transferAppOwner(id, owner) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/owner`, {
+      method: "POST",
+      body: { owner: typeof owner === "string" ? owner : "" },
+    });
+  },
+
+  /** Roll one installed application back to the version that was replaced by the last update. */
+  async rollbackApp(id) {
+    return this.request(`${APP_ENDPOINTS.apps}/${encodeURIComponent(String(id ?? ""))}/rollback`, {
+      method: "POST",
+      body: {},
+    });
+  },
+
+  // --- Stage 9: Compose import --------------------------------------------------
+
+  /** Translate a CasaOS/Compose document into rOS application manifests. */
+  async translateCompose(compose) {
+    return this.request("/api/v1/compose/translate", { method: "POST", body: { compose } });
   },
 
   // --- Stage 6: the platform features --------------------------------------------
