@@ -486,6 +486,7 @@ async function analyseService(name, service, ctx) {
     name,
     status: "ok",
     manifest: null,
+    resolved: [],
     changes,
     ignored,
     notes,
@@ -563,6 +564,7 @@ async function analyseService(name, service, ctx) {
         IMAGE_DIGEST.test(resolved.pinned)
       ) {
         runtime.image = resolved.pinned;
+        result.resolved.push({ from: image, to: resolved.pinned });
         notes.push({ kind: "image", detail: `${image} resolved to ${resolved.digest}` });
       } else {
         refusals.push({ reason: "image_not_resolvable", detail: image });
