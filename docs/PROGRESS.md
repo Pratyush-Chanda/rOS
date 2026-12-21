@@ -76,7 +76,7 @@ Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field a
 ## R-track items (per docs/SPEC.md PART B)
 - [x] R1 tag repair
 - [x] R2 vendored js-yaml 4.1.1, no npm dependencies
-- [ ] R3.0 Survey real CasaOS files before writing code
+- [x] R3.0 Survey real CasaOS files before writing code — docs/design/casaos-format.md; refusal rules logged in docs/DECISIONS.md (this commit)
 - [ ] R3.1 New analyser: host/compose-import.js
 - [ ] R3.2 Key rules inside analyseCompose
 - [ ] R3.3 command support
