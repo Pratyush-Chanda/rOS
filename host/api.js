@@ -131,7 +131,7 @@ function appView(app) {
     // Users the instance is shared with, beyond its owner. An empty list means a
     // personal installation: only its owner (and an administrator) may use it.
     access: app.access ?? [],
-    runtime: app.runtime?.kind ?? "none",
+    runtime: { kind: app.runtime?.kind ?? "none", image: app.runtime?.image ?? null },
     // Stage 8.5: the instance's private storage root (app-data:<id>) and the
     // inbound ports it claims exclusively. Both travel with the instance on
     // ownership transfer and are released when the instance is removed.
@@ -246,7 +246,7 @@ function stage6Routes(ctx) {
  */
 export function createRoutes(ctx) {
   const { config, sessions, audit, logger, startedAt, version } = ctx;
-  const { storage, grants, appIdentity, apps, catalogue, runtimes, users } = ctx;
+  const { storage, grants, appIdentity, apps, catalogue, runtimes, users, importService = null } = ctx;
 
   /**
    * Determine the subject a storage request acts as.
@@ -1127,6 +1127,88 @@ export function createRoutes(ctx) {
             manifest: service.manifest,
           })),
         });
+      },
+    },
+    {
+      // Stage 9: preview a CasaOS/Compose document as one or more rOS
+      // application manifests. Nothing is installed here: translation and
+      // tag-to-digest resolution only. The preview is a short-lived token bound
+      // to the actor who created it; it is committed with
+      // /api/v1/apps/import/commit, which walks the same installation path as
+      // POST /api/v1/apps/{id}/install.
+      method: "POST",
+      path: `${API_PREFIX}/apps/import/preview`,
+      requiresSession: true,
+      permission: "apps.manage",
+      handler: async ({ session, body }) => {
+        if (!importService) {
+          return json({ error: "unavailable", reason: "import_service_not_configured" }, 503);
+        }
+        const actor = session.user;
+        const compose = typeof body?.compose === "string" ? body.compose : null;
+        const appId = typeof body?.appId === "string" ? body.appId : null;
+        const store =
+          typeof body?.store === "string" && body.store.length > 0
+            ? body.store
+            : isPlainObject(body?.store)
+              ? body.store
+              : null;
+        if (compose === null) {
+          return json({ error: "invalid_input", reason: "invalid_compose" }, 400);
+        }
+        const result = await importService.preview(actor, compose, appId, store);
+        if (!result.ok) {
+          if (result.status === 429) {
+            return json(
+              { error: "rate_limited", reason: result.reason, detail: result.detail ?? null },
+              429,
+            );
+          }
+          return json(
+            { error: result.error, reason: result.reason, detail: result.detail ?? null },
+            result.status,
+          );
+        }
+        return json(result.body);
+      },
+    },
+    {
+      // Stage 9: install the services selected from an import preview. Only the
+      // actor who created the preview may commit it, and only before it expires;
+      // a blocked preview cannot be committed.
+      method: "POST",
+      path: `${API_PREFIX}/apps/import/commit`,
+      requiresSession: true,
+      permission: "apps.manage",
+      handler: async ({ session, body }) => {
+        if (!importService) {
+          return json({ error: "unavailable", reason: "import_service_not_configured" }, 503);
+        }
+        const actor = session.user;
+        const previewId = typeof body?.previewId === "string" ? body.previewId : null;
+        const selected = Array.isArray(body?.services) ? body.services : null;
+        if (!previewId) {
+          return json({ error: "invalid_input", reason: "invalid_preview" }, 400);
+        }
+        const result = await importService.commit(actor, previewId, selected, {
+          isAdmin: isAdmin(session),
+        });
+        if (!result.ok) {
+          if (result.status === 404) {
+            return json({ error: "not_found", reason: result.reason }, 404);
+          }
+          if (result.status === 409) {
+            return json(
+              { error: "conflict", reason: result.reason, detail: result.detail ?? null },
+              409,
+            );
+          }
+          return json(
+            { error: result.error, reason: result.reason, detail: result.detail ?? null },
+            result.status,
+          );
+        }
+        return json({ apps: result.apps.map(appView) }, 201);
       },
     },
   ];

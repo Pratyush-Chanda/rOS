@@ -401,13 +401,15 @@ export function createAppManager({
     return result;
   }
 
-  async function install({ id, owner, actor = null, isAdmin = false, access = [] }) {
-    const entry = catalogue.get(id);
-    if (!entry) return { ok: false, reason: "not_in_catalogue" };
-    let manifest = entry.manifest;
-
+  /**
+   * Install an application from a validated manifest, bypassing the catalogue.
+   * Used by the Compose import flow (R3.9), where the manifest comes from a
+   * translated import preview rather than from a catalogue entry.
+   * Returns { ok: true, app } or { ok: false, reason, detail }.
+   */
+  async function installManifest({ manifest, owner, actor = null, isAdmin = false, access = [] }) {
     const state = load();
-    if (findRecord(state, id)) return { ok: false, reason: "already_installed" };
+    if (findRecord(state, manifest.id)) return { ok: false, reason: "already_installed" };
 
     if (!runtimes.supports(manifest.runtime.kind)) {
       return { ok: false, reason: "runtime_not_supported", detail: manifest.runtime.kind };
@@ -480,6 +482,16 @@ export function createAppManager({
       }
     }
     return result;
+  }
+
+  /**
+   * Install an application from the catalogue.
+   * Returns { ok: true, app } or { ok: false, reason, detail }.
+   */
+  async function install({ id, owner, actor = null, isAdmin = false, access = [] }) {
+    const entry = catalogue.get(id);
+    if (!entry) return { ok: false, reason: "not_in_catalogue" };
+    return installManifest({ manifest: entry.manifest, owner, actor, isAdmin, access });
   }
 
   /**
@@ -992,6 +1004,7 @@ export function createAppManager({
 
   return {
     install,
+    installManifest,
     update,
     rollback,
     remove,

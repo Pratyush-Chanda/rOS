@@ -85,7 +85,7 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [x] R3.6 Outbound network — 1b18689 (host/test/compose-corpus.test.js, host/runtime-container.js)
 - [x] R3.7 Tag-to-digest resolution: host/registry.js — b2d32e3 (host/test/registry.test.js; full suite 700 pass, 0 fail, 112 suites)
 - [x] R3.8 x-casaos display metadata — 1b18689 (host/test/compose-corpus.test.js: display metadata extraction, hostile-icon drop, architecture refusal)
-- [ ] R3.9 Import API
+- [x] R3.9 Import API — host/import.js, host/api.js, host/server.js, host/apps.js (host/test/import.test.js: 20 pass, 0 fail; full suite 720 pass, 0 fail, 114 suites)
 - [ ] R3.10 Store repositories
 - [ ] R3.11 Live acceptance run
 - [ ] R3.12 Re-tick the originals honestly

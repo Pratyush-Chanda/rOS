@@ -25,3 +25,42 @@ Real output (last lines):
 ```
 
 Result: 700 pass, 0 fail, 112 suites. All R3.7 tests pass; no regressions.
+
+### R3.9 — Import API (`host/import.js`, `host/api.js`, `host/server.js`, `host/apps.js`)
+
+Item: R3.9 (import service: `createImportService`, two-step preview/commit over HTTP, registry resolution wired in, `apps.manage` permission, in-memory preview store with 15-min TTL and 20-per-user cap, quota enforced at commit, audit events `apps.import.preview`/`apps.import.commit`).
+
+Command: `node --test host/test/import.test.js` (end-to-end over HTTP as non-admin users alice and bob over the real server stack with a fake `fetch`; no network).
+
+Real output:
+
+```
+  ✔ previews a digest-pinned compose document without touching the registry
+  ✔ resolves a tag to a digest through the registry
+  ✔ uses the bearer token flow when the registry challenges
+  ✔ refuses a tag from a registry outside the allowlist
+  ✔ reports per-service refusals with a blocked badge
+  ✔ returns a 256-bit preview id and an expiresAt in the future
+  ✔ installs the previewed application
+  ✔ refuses to commit another user's preview
+  ✔ refuses an unknown preview id
+  ✔ refuses to commit an already installed application
+  ✔ refuses to commit a blocked preview
+  ✔ records import audit events with the actor
+  ✔ expires a preview after its TTL
+  ✔ caps previews per user at twenty
+  ✔ enforces the app count quota at commit time
+  ✔ leaves no stack traces or secrets in error responses
+ℹ tests 20
+ℹ suites 2
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms ~2.4s
+```
+
+Regression re-run: `node --test host/test/*.test.js` — 720 checks, 0 failures, 114 suites (glob form required). No regressions in `service.test.js`, `apps.test.js`, or any other host suite.
+
+Result: 20 pass, 0 fail; full suite 720 pass, 0 fail, 114 suites. All R3.9 tests pass; no regressions.

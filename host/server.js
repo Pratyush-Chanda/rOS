@@ -36,7 +36,9 @@ import { createPortabilityService } from "./portability.js";
 import { createRateLimiter, evaluatePermission, SAFE_METHODS } from "./policy.js";
 import { createRemoteService } from "./remote.js";
 import { createRepositoryService } from "./repository.js";
+import { createRegistry } from "./registry.js";
 import { createNoneAdapter, createRuntimeRegistry } from "./runtime.js";
+import { createImportService } from "./import.js";
 import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
 import { createFilesService } from "./files.js";
@@ -81,7 +83,8 @@ const ERROR_MESSAGES = {
  * Convert a handler error body into the documented error envelope.
  *
  * Handlers return a short form such as { error: "invalid_input", reason: "..." }.
- * The wire format is always { error: { code, message, requestId } }.
+ * The wire format is always { error: { code, message, requestId } } with an
+ * optional reason; an optional detail field is forwarded when present.
  */
 function errorEnvelope(body, requestId) {
   const source = body && typeof body === "object" ? body : {};
@@ -92,6 +95,7 @@ function errorEnvelope(body, requestId) {
     requestId,
   };
   if (typeof source.reason === "string") envelope.reason = source.reason;
+  if (typeof source.detail === "string") envelope.detail = source.detail;
   return { error: envelope };
 }
 
@@ -130,7 +134,7 @@ function readBody(req, maxBytes) {
 /**
  * Create the service. Returns { server, config, sessions, audit, logger }.
  */
-export function createService({ config, logger, audit, sessions } = {}) {
+export function createService({ config, logger, audit, sessions, fetch = null, now = null, adapters = null } = {}) {
   const resolvedConfig = config ?? loadConfig(null);
   const resolvedLogger =
     logger ??
@@ -146,7 +150,18 @@ export function createService({ config, logger, audit, sessions } = {}) {
       idleTimeoutSeconds: resolvedConfig.session.idleTimeoutSeconds,
       maxPerUser: resolvedConfig.session.maxPerUser,
     });
-  const rateLimiter = createRateLimiter({ limitPerMinute: resolvedConfig.limits.ratePerMinute });
+  const resolvedNow = now ?? (() => Date.now());
+  const rateLimiter = createRateLimiter({
+    limitPerMinute: resolvedConfig.limits.ratePerMinute,
+    now: resolvedNow,
+  });
+  // R3.7: tag-to-digest resolution for Compose imports. Every resolution is
+  // audited and rate-limited per actor.
+  const registry = createRegistry({
+    audit: resolvedAudit,
+    logger: resolvedLogger,
+    now: resolvedNow,
+  });
   const startedAt = new Date().toISOString();
   const storage = createStorage({ roots: resolvedConfig.storageRoots, logger: resolvedLogger });
   const appIdentity = createAppIdentityRegistry({ stateDir: resolvedConfig.stateDir, logger: resolvedLogger });
@@ -167,7 +182,7 @@ export function createService({ config, logger, audit, sessions } = {}) {
   // Stage 5: the container runtime. It is registered only when the configuration
   // switches it on, because an unconfigured service must not be able to reach a
   // container engine at all.
-  const adapters = [createNoneAdapter()];
+  const runtimeAdapters = (Array.isArray(adapters) ? adapters : []).concat([createNoneAdapter()]);
   const ociConfig = resolvedConfig.runtimes?.oci;
   if (ociConfig?.enabled) {
     const container = createContainerAdapter({
@@ -180,14 +195,14 @@ export function createService({ config, logger, audit, sessions } = {}) {
       limits: ociConfig.limits,
       logger: resolvedLogger,
     });
-    adapters.push(container);
+    runtimeAdapters.push(container);
     resolvedLogger.info("Container runtime enabled", {
       binary: ociConfig.binary,
       endpoint: ociConfig.endpoint,
     });
   }
   const runtimes = createRuntimeRegistry({
-    adapters,
+    adapters: runtimeAdapters,
     logger: resolvedLogger,
   });
   const apps = createAppManager({
@@ -265,6 +280,18 @@ export function createService({ config, logger, audit, sessions } = {}) {
     config: resolvedConfig,
     logger: resolvedLogger,
   });
+  // R3.9: Compose import previews and commits. The service shares the registry
+  // resolver, the user store (quotas), and the application manager (installs).
+  const importService = createImportService({
+    registry,
+    users,
+    apps,
+    audit: resolvedAudit,
+    config: resolvedConfig,
+    fetch: fetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined),
+    now: resolvedNow,
+    logger: resolvedLogger,
+  });
 
   const routes = createRoutes({
     config: resolvedConfig,
@@ -288,6 +315,7 @@ export function createService({ config, logger, audit, sessions } = {}) {
     devices,
     updates,
     portability,
+    importService,
   });
 
   const server = http.createServer(async (req, res) => {
@@ -479,7 +507,15 @@ export function createService({ config, logger, audit, sessions } = {}) {
     }
   });
 
-  return { server, config: resolvedConfig, sessions: resolvedSessions, audit: resolvedAudit, logger: resolvedLogger, apps };
+  return {
+    server,
+    config: resolvedConfig,
+    sessions: resolvedSessions,
+    audit: resolvedAudit,
+    logger: resolvedLogger,
+    apps,
+    importService,
+  };
 }
 
 /** Start the service. */

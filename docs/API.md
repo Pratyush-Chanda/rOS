@@ -49,6 +49,11 @@ Every non-2xx response uses the same shape:
 - `code` is a stable lowercase identifier (`snake_case`). Clients branch on it; the
   `message` is human-readable and may change.
 - `requestId` matches the `X-Request-Id` header.
+- `reason` is an optional, stable, machine-readable sub-reason that clients may branch
+  on when a single `code` covers several failure modes (for example `quota_exceeded`
+  under `permission_denied`).
+- `detail` is an optional, human-readable string with additional context. It never
+  contains stack traces, secrets, or host paths.
 - The stable code vocabulary: `bad_request`, `unauthenticated`, `permission_denied`,
   `not_found`, `conflict`, `invalid_input`, `too_large`, `rate_limited`,
   `unsupported_media_type`, `method_not_allowed`, `origin_rejected`, `csrf_failed`,
@@ -272,6 +277,13 @@ until the owner decides.
 | GET | `/api/v1/apps/{id}/health` | `apps.read` | 4 | The runtime's health report for one application |
 | GET | `/api/v1/apps/{id}/permissions` | `apps.read` | 4 | The permission requests of one application |
 | POST | `/api/v1/apps/{id}/permissions` | `apps.manage` | 4 | Decide the pending permission requests |
+| POST | `/api/v1/apps/import/preview` | `apps.manage` | 9 | Translate a CasaOS/Compose document into manifests and return a short-lived preview id bound to the actor |
+| POST | `/api/v1/apps/import/commit` | `apps.manage` | 9 | Install the services selected from an import preview; walks the same installation path as `POST /api/v1/apps/{id}/install` |
+
+`POST /api/v1/compose/translate` remains available as translate-only: it validates a
+Compose document and returns manifests without installing anything. It is superseded
+by the two-step `/api/v1/apps/import/preview` + `/api/v1/apps/import/commit` flow,
+which additionally resolves image tags to digests and enforces quotas at commit time.
 
 `GET /api/v1/catalogue` returns the entries and the errors separately. A manifest file
 that does not validate is skipped, not fatal:
@@ -387,6 +399,53 @@ Failure reasons:
 | `not_owner` | 403 | The caller does not own the application |
 | `already_decided` | 409 (per request) | The request already has a decision |
 | `unknown_request` | 404 (per request) | No request with that key |
+
+#### 6.5.1 Import (Stage 9)
+
+`POST /api/v1/apps/import/preview` takes `{"compose": "<string>", "appId": "<string>", "store": "<string>"}` and requires `apps.manage`. For `store` sources the compose file is fetched server-side from the registered store source; client-supplied manifests are never trusted for installation. It returns a short-lived preview:
+
+```json
+{
+  "previewId": "<64 hex chars>",
+  "appId": "import",
+  "badge": "works | works with changes | blocked",
+  "services": [
+    { "name": "web", "status": "changed", "blocked": false,
+      "manifest": { "schemaVersion": 1, … },
+      "resolved": [ { "from": "nginx", "to": "docker.io/library/nginx@sha256:…" } ],
+      "refusals": [ { "reason": "…" } ],
+      "notes": [ { "kind": "image", … } ],
+      "ignored": [ { "key": "…", "reason": "…" } ],
+      "changes": [ { "key": "…", "reason": "…" } ] }
+  ],
+  "permissionsRequested": {
+    "storage": [ { "root": "…", "path": "…", "access": "…" } ],
+    "inboundPorts": [ 8080 ],
+    "outbound": true
+  },
+  "quota": { "owned": 0, "limit": null, "remaining": null },
+  "expiresAt": "2026-12-16T18:00:00.000Z"
+}
+```
+
+- `previewId` is a 256-bit random token, stored in memory bound to the actor, valid 15 minutes, at most 20 live previews per user.
+- `badge` is `blocked` if any service has a refusal, `works with changes` if any service has changes or ignored settings, otherwise `works`.
+- Digest-pinned images pass through as-is; tagged images are resolved to digests through the registry resolver (audited, rate-limited at 20 resolutions per minute per user, cached for 5 minutes).
+- A `blocked` preview cannot be committed.
+
+`POST /api/v1/apps/import/commit` takes `{"previewId": "<64 hex chars>", "services": ["web", …]}` and requires `apps.manage`. Only the actor who created the preview may commit it, and only before it expires. For each selected service (default all) it re-runs manifest validation and then walks the same installation path as `POST /api/v1/apps/{id}/install`: quota check, journalled install, owner = actor, permission requests left pending for approval. It returns the installed apps:
+
+```json
+{ "apps": [ { "id": "web", "name": "web", "owner": "alice", "runtime": { "kind": "oci", "image": "…" }, "state": "installed", "source": "compose", "allocatedPorts": [ 8080 ], … } ]
+```
+
+Responses:
+- `201` with the installed apps on success.
+- `404` `not_found` / `unknown_preview` for an unknown, expired, or another actor's preview id.
+- `409` `conflict` / `blocked` for a blocked preview; `already_installed` if the application is already installed.
+- `403` `permission_denied` / `quota_exceeded` when the caller's app-count quota would be exceeded.
+
+Audit events `apps.import.preview` and `apps.import.commit` are recorded with the actor; the install itself is audited as `app.install`.
 
 A start with a pending permission request is refused with `permissions_pending`, and
 so is a start of a runtime that has nothing to start. The `none` runtime is refused
