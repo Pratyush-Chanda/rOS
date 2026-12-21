@@ -44,11 +44,11 @@ Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field a
 - [x] 9.4 Limits/health -> resources — f32259f
 - [x] 9.5 Multi-container -> service list — f32259f
 - [x] 9.6 Refuse privileged/host-net/added caps/devices/docker.sock/bind-mounts-outside-roots/unrecognised keys — f32259f
-- [x] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved) — f32259f
-- [x] 9.8 Compatibility badge per app — manifest carries source: "compose"; desktop badge renders in R4 — 46134f8
-- [x] 9.9 CasaOS store repos as HTTPS repository sources (repository track admits HTTPS sources only) — f32259f
-- [x] 9.10 Acceptance run of 6-8 apps + >= 2 blocked (8 valid translated, 3 blocked refused) — f32259f
-- [x] Stage 9 security self-review (docs/DECISIONS.md) — 46134f8
+- [ ] 9.7 Tag -> digest resolution at import (tag names are refused, not resolved) — f32259f
+- [ ] 9.8 Compatibility badge per app — manifest carries source: "compose"; desktop badge renders in R4 — 46134f8
+- [ ] 9.9 CasaOS store repos as HTTPS repository sources (repository track admits HTTPS sources only) — f32259f
+- [ ] 9.10 Acceptance run of 6-8 apps + >= 2 blocked (8 valid translated, 3 blocked refused) — f32259f
+- [ ] Stage 9 security self-review (docs/DECISIONS.md) — 46134f8
 - [ ] Stage 9 exit criteria pass; tag commit stage-9-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
 
 ## Stage 10 — Files app
@@ -72,6 +72,53 @@ Last commit: 46134f8 R3: Stage 9 CasaOS compatibility — Compose origin field a
 - [ ] 10.18 Container symlink non-following test
 - [ ] Stage 10 security self-review
 - [ ] Stage 10 exit criteria pass; tag commit stage-10-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
+
+## R-track items (per docs/SPEC.md PART B)
+- [x] R1 tag repair
+- [x] R2 vendored js-yaml 4.1.1, no npm dependencies
+- [ ] R3.0 Survey real CasaOS files before writing code
+- [ ] R3.1 New analyser: host/compose-import.js
+- [ ] R3.2 Key rules inside analyseCompose
+- [ ] R3.3 command support
+- [ ] R3.4 Variables and volumes
+- [ ] R3.5 Ports
+- [ ] R3.6 Outbound network
+- [ ] R3.7 Tag-to-digest resolution: host/registry.js
+- [ ] R3.8 x-casaos display metadata
+- [ ] R3.9 Import API
+- [ ] R3.10 Store repositories
+- [ ] R3.11 Live acceptance run
+- [ ] R3.12 Re-tick the originals honestly
+- [ ] R4.1 Import tab: preview/commit
+- [ ] R4.2 Store tab
+- [ ] R4.3 Approval screen
+- [ ] R4.4 Quota for non-admins
+- [ ] R4.5 Existing items kept working
+- [ ] R4.6 Launcher and dock
+- [ ] R4.7 Browser verification
+- [ ] R4.8 Stage 8 completion
+- [ ] R4.9 Stage 9 completion
+- [ ] R5.1 Resumable chunked upload
+- [ ] R5.2 Bulk operations
+- [ ] R5.3 Atomic writes
+- [ ] R5.4 Trash retention
+- [ ] R5.5 Starred items and typed path
+- [ ] R5.6 Free space and quota reporting endpoint
+- [ ] R5.7 Internal sharing
+- [ ] R5.8 Share links (opt-in)
+- [ ] R5.9 WebDAV (opt-in)
+- [ ] R5.10 Per-user backup/restore
+- [ ] R5.11 Live symlink test
+- [ ] R5.12 Stage 10 security self-review
+- [ ] R6.1 Broker-backed Files app
+- [ ] R6.2 Features
+- [ ] R6.3 Previews/thumbnails client-side only
+- [ ] R6.4 Touch support and keyboard navigation
+- [ ] R6.5 Browser harness checks
+- [ ] R6.6 Stage 10 completion
+- [ ] R7.1 Rewrite docs/FINAL_REPORT.md
+- [ ] R7.2 Make docs agree
+- [ ] R7.3 Commit, push, STOP
 
 ## After Stage 10
 - [ ] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)
