@@ -291,11 +291,11 @@ export function createContainerAdapter({
   function enforces(request) {
     if (!request || typeof request !== "object") return false;
     if (request.kind === "storage") return true;
-    // An inbound port can be published on the loopback interface only, on a
-    // network that the engine reports as internal, so the container has no route
-    // off the host. An outbound connection cannot be narrowed to a destination
-    // by the container boundary, so it is not something this adapter can honour.
-    if (request.kind === "network") return request.outbound === false;
+    // An approved inbound port is published on 127.0.0.1 over an internal
+    // network, and an approved outbound connection uses a per-instance network
+    // that is not internal. The adapter creates the network it promised and the
+    // read-back verifies it, so both directions of network access are enforced.
+    if (request.kind === "network") return true;
     return false;
   }
 
@@ -308,6 +308,7 @@ export function createContainerAdapter({
         name: service.name ?? `service-${index}`,
         image: service.image ?? runtime.image,
         entrypoint: service.entrypoint ?? runtime.entrypoint ?? null,
+        command: service.command ?? null,
         env: service.env ?? runtime.env ?? {},
         primary: index === 0,
       }));
@@ -316,6 +317,7 @@ export function createContainerAdapter({
       name: app.id,
       image: runtime.image,
       entrypoint: runtime.entrypoint ?? null,
+      command: runtime.command ?? null,
       env: runtime.env ?? {},
       primary: true,
     }];
@@ -367,6 +369,16 @@ export function createContainerAdapter({
     }
     ports.sort((left, right) => left.port - right.port);
     return ports;
+  }
+
+  /** Whether the application was granted an outbound connection. */
+  function outboundFor(app) {
+    return (app?.permissions ?? []).some(
+      (request) =>
+        request.kind === "network" &&
+        request.access === "outbound" &&
+        request.decision === "approved",
+    );
   }
 
   /** The name of the internal network an application with published ports uses. */
@@ -435,6 +447,11 @@ export function createContainerAdapter({
       args.splice(args.length - 1, 0, "--entrypoint", executable);
       args.push(...rest);
     }
+    // The command is an argument vector: every part follows the image, and
+    // nothing here is ever run through a shell.
+    if (Array.isArray(service.command) && service.command.length > 0) {
+      args.push(...service.command);
+    }
     return args;
   }
 
@@ -484,8 +501,10 @@ export function createContainerAdapter({
     if (networkMode === "host") problems.push("host_network_namespace");
 
     if (!inPod) {
-      // The container must be on no network at all, or on the internal network
-      // that was created for it. Anything else would give it a route off the host.
+      // The container must be on no network at all, or on the network created
+      // for it — internal when it only carries loopback publications, not
+      // internal when outbound access was granted. Anything else would give it
+      // a route off the host it was not granted.
       const wanted = network ?? "none";
       if (networkMode !== wanted.toLowerCase()) problems.push("network_not_disabled");
     }
@@ -609,26 +628,30 @@ export function createContainerAdapter({
   }
 
   /**
-   * Make sure there is an internal network for the application.
+   * Make sure there is a network for the application.
    *
    * A container with no network at all cannot publish a port, so an application
    * with an approved inbound port needs a network. An *internal* network is one
    * the engine reports as having no route off the host, so a published port is
    * reachable from the host's loopback interface and nothing else.
+   *
+   * An application with an approved outbound connection is put on a per-instance
+   * network that is not internal: it may reach other networks, while its
+   * published ports remain bound to the loopback interface only.
    */
-  async function ensureInternalNetwork(app) {
+  async function ensureNetwork(app, { internal } = {}) {
     const name = networkName(app);
     const inspected = await runChecked(run, ["network", "inspect", name], { parseJson: true });
     if (inspected.ok) {
       const value = Array.isArray(inspected.value) ? inspected.value[0] : inspected.value;
-      if (value?.Internal === true) return { ok: true, name };
-      // A network that is not internal would give the container a route off the
-      // host, so it is removed and replaced.
+      if (Boolean(value?.Internal) === internal) return { ok: true, name };
+      // A network whose isolation does not match would either grant a route the
+      // application was not given, or take away a route it was. Replace it.
       await runChecked(run, ["network", "rm", "--force", name]);
     }
     const created = await runChecked(run, [
       "network", "create",
-      "--internal",
+      ...(internal ? ["--internal"] : []),
       "--label", `ros.app=${app.id}`,
       "--label", "ros.managed=true",
       name,
@@ -637,9 +660,9 @@ export function createContainerAdapter({
     const check = await runChecked(run, ["network", "inspect", name], { parseJson: true });
     if (!check.ok) return check;
     const value = Array.isArray(check.value) ? check.value[0] : check.value;
-    if (value?.Internal !== true) {
+    if (Boolean(value?.Internal) !== internal) {
       await runChecked(run, ["network", "rm", "--force", name]);
-      return { ok: false, reason: "network_not_internal", detail: name };
+      return { ok: false, reason: internal ? "network_not_internal" : "network_not_external", detail: name };
     }
     return { ok: true, name };
   }
@@ -674,9 +697,11 @@ export function createContainerAdapter({
       boundary: "container",
       description:
         "The application runs in a container with a read-only root filesystem, every capability dropped, " +
-        "no-new-privileges, a non-root user, no host namespaces, no network unless an internal, " +
-        "loopback-only port was granted, and a bounded process count. The engine's own description " +
-        "of the container is read back and checked before the container is used.",
+        "no-new-privileges, a non-root user, no host namespaces, no network unless a loopback-only port " +
+        "or outbound access was granted, and a bounded process count. A port is published on " +
+        "127.0.0.1 over an internal network; an approved outbound connection uses a per-instance " +
+        "network that is not internal, while its published ports stay loopback-only. The engine's own " +
+        "description of the container is read back and checked before the container is used.",
       enforced: true,
     },
 
@@ -728,10 +753,17 @@ export function createContainerAdapter({
       if (!engine.ok) return engine;
 
       // A container with a published port needs a network; that network is
-      // internal, so the port is reachable from the host and nowhere else.
+      // internal, so the port is reachable from the host and nowhere else. An
+      // application with an approved outbound connection is put on a per-instance
+      // network that is not internal, and its published ports remain loopback
+      // only.
       let network = null;
-      if (ports.length > 0) {
-        const made = await ensureInternalNetwork(app);
+      if (outboundFor(app)) {
+        const made = await ensureNetwork(app, { internal: false });
+        if (!made.ok) return made;
+        network = made.name;
+      } else if (ports.length > 0) {
+        const made = await ensureNetwork(app, { internal: true });
         if (!made.ok) return made;
         network = made.name;
       }

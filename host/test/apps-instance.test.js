@@ -222,6 +222,50 @@ describe("Stage 8.5: ports travel with the instance", () => {
   });
 });
 
+describe("Stage 8.5 / R3.4: symbolic storage roots", () => {
+  it("installs @app-data as the instance's private data root", async () => {
+    writeManifest("app-sym-a", manifest("app-sym-a", "@app-data", [8090], "read-write"));
+    const result = await apps.install({ id: "app-sym-a", owner: ADMIN, actor: ADMIN });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.app.storageRootId, "app-data:app-sym-a");
+    assert.equal(result.app.permissions[0].root, "app-data:app-sym-a");
+    const root = storage.root("app-data:app-sym-a");
+    assert.ok(root, "the data root must be registered in the storage broker");
+    assert.equal(root.kind, "app");
+    assert.equal(root.owner, "app-sym-a");
+    assert.equal(root.readOnly, false);
+  });
+
+  it("installs @home as the owner's user root", async () => {
+    writeManifest("app-sym-b", manifest("app-sym-b", "@home", [8091]));
+    const result = await apps.install({ id: "app-sym-b", owner: ADMIN, actor: ADMIN });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.app.permissions[0].root, "alice");
+    assert.equal(result.app.permissions[0].path, "");
+  });
+
+  it("installs @home as a different owner's user root", async () => {
+    writeManifest("app-sym-c", manifest("app-sym-c", "@home", [8092]));
+    const result = await apps.install({ id: "app-sym-c", owner: MEMBER, actor: MEMBER });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.app.permissions[0].root, "bob");
+  });
+
+  it("refuses @home when the owner has no user root", async () => {
+    writeManifest("app-sym-d", manifest("app-sym-d", "@home", [8093]));
+    const result = await apps.install({ id: "app-sym-d", owner: "carol", actor: "carol" });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.reason, "home_root_not_available");
+  });
+
+  it("refuses symbolic roots other than @app-data and @home", async () => {
+    writeManifest("app-sym-e", manifest("app-sym-e", "@nope", [8094]));
+    const result = await apps.install({ id: "app-sym-e", owner: ADMIN, actor: ADMIN });
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.reason, "unknown_symbolic_root");
+  });
+});
+
 describe("Stage 8.5: updates re-claim ports", () => {
   it("re-claims ports for the new version and frees the old ones", async () => {
     writeManifest("app-a", manifest("app-a", "alice", [8083], "read-only", "1.0.1"));

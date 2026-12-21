@@ -255,12 +255,20 @@ authorised.
 the mount set changed since the container was prepared, the container is
 removed and rebuilt rather than started with access it no longer has.
 
+#### Command
+
+The manifest's `entrypoint` and `command` become the container's argument
+vector: the image reference, then the command parts (entrypoint applied through
+the engine's `--entrypoint` flag). The adapter builds the engine's argument
+vector directly and never constructs a shell string, so nothing in a manifest
+can influence what runs beyond the arguments it names.
+
 ### Network
 
 | Request | Outcome |
 | --- | --- |
 | Inbound port | Enforceable. Published as `127.0.0.1:<hostPort>:<port>/tcp`. |
-| Outbound connection | **Not enforceable.** Refused at install time. |
+| Outbound connection | Enforceable. A per-instance network that is not internal; its published ports remain on `127.0.0.1` only. |
 | Device access | **Not enforceable.** Refused at install time. |
 
 The refusal happens at install time, not at run time. The manager asks the
@@ -268,27 +276,30 @@ adapter what it can hold (`adapter.enforces(request)`); a request the boundary
 cannot hold is refused with `permission_not_enforceable` rather than granted
 and quietly ignored.
 
-**Why inbound is enforceable but outbound is not.** A container with
-`--network none` cannot reach anything. Publishing a port requires a network
+**Why inbound is enforceable.** Publishing a port requires a network
 namespace, so the adapter creates a per-application network with
 `--internal`, which the engine reports as having no route off the host, and
 publishes the port on the loopback interface only. The result is narrow in
 both directions: the port is reachable from the host's loopback interface and
 from nowhere else, and the container has no route to the internet.
 
+**Why outbound is enforceable.** The adapter cannot narrow an allowed
+egress to a set of destinations — a "permit this one host" rule would need a
+filtering proxy, an egress firewall, or a network policy the engine does not
+offer portably. What it can decide, per application, is whether the
+container has a route off the host at all: an approved outbound connection
+gets a per-instance network that is not internal, while a container without
+that approval gets no network or an internal one only. The choice is applied
+when the container is created, and the read-back verifies the network the
+engine actually attached. Granting outbound access means exactly one thing:
+the container may reach other networks; its published ports still remain on
+`127.0.0.1` only.
+
 The published set is verified after the fact rather than assumed. The
 read-back asks the engine for its port bindings and requires that the set be
 exactly the approved set, with every binding on `127.0.0.1` or `::1`. An
 approved port that the engine did not publish, a port the adapter never asked
 for, and a binding on a non-loopback address are each refused.
-
-**Why outbound is not.** The container boundary can deny egress, or allow it,
-but it cannot narrow an allowed egress to a set of destinations. A
-"permit this one host" rule would need a filtering proxy, an egress firewall,
-or a network policy the engine does not offer portably. Granting it and
-hoping the application is well behaved would be exactly the claim this project
-must not make. Outbound network access is therefore refused rather than
-approximated.
 
 **Why devices are not.** `--device` gives a container the raw device node.
 There is no narrower, portable form of that: either the application can talk
@@ -300,7 +311,8 @@ container runtime.
 The manifest schema already refused network and device requests for a runtime
 that runs no code. Stage 5 extends the same rule to the container runtime: the
 `none` adapter holds storage permissions only, and the container adapter holds
-storage permissions and loopback-bound inbound ports only.
+storage permissions, loopback-bound inbound ports, and outbound network
+access only.
 
 ## 6. Image provenance, digest pinning, and rollback
 
@@ -360,7 +372,7 @@ This is the honest list. Each of these is refused rather than approximated.
 | Storage read | Enforceable | A bind mount, read-only |
 | Storage write | Enforceable | A bind mount, read-write, from a grant |
 | Inbound loopback port | Enforceable | Published on `127.0.0.1` over an internal network |
-| Outbound network | **Not enforceable** | The boundary cannot narrow egress to a destination set |
+| Outbound network | Enforceable | A per-instance network that is not internal; published ports stay loopback-only |
 | Device access | **Not enforceable** | Device nodes cannot be scoped further |
 | Host namespaces | **Not enforceable** | The container boundary refuses them outright; there is no partial grant |
 | Kernel modules | **Not enforceable** | Requires host privilege |
@@ -381,7 +393,7 @@ node --test host/test/service.test.js host/test/storage.test.js \
   host/test/container.test.js
 ```
 
-**191 checks, 191 pass, 0 fail** — 142 from Stages 1–4 and 49 from Stage 5.
+**214 checks, 214 pass, 0 fail** — service 41, storage 50, apps 44, apps-security 27, container 52.
 
 `host/test/container.test.js` covers the adapter against a fake engine that
 answers `inspect` from what it was told. The fake parses the mount arguments
@@ -403,6 +415,9 @@ strawman:
   granted path, is refused by the read-back;
 - an approved inbound port is published on loopback over an internal network,
   and an unapproved one is not published at all;
+- an approved outbound connection gets a per-instance network that is not
+  internal, its published ports stay loopback-only, and a network the engine
+  made internal is refused;
 - a published port set that is not exactly the approved set, or that is bound
   off loopback, is refused by the read-back;
 - a rootful engine, a non-rootless engine, and an unknown engine are all

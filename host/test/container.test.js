@@ -119,8 +119,7 @@ class FakeEngine {
 
     if (command === "network" && sub === "create") {
       const name = args[args.length - 1];
-      if (!args.includes("--internal")) return this.fail("network is not internal");
-      this.networks.set(name, { Internal: true });
+      this.networks.set(name, { Internal: args.includes("--internal") });
       return this.ok(name);
     }
 
@@ -385,12 +384,12 @@ describe("container adapter — the runtime contract", () => {
     assert.equal(engine.argv.length, 0);
   });
 
-  it("enforces storage, inbound network, and nothing else", () => {
+  it("enforces storage and network, and nothing else", () => {
     const engine = new FakeEngine();
     const container = adapter(engine);
     assert.equal(container.enforces({ kind: "storage" }), true);
     assert.equal(container.enforces({ kind: "network", outbound: false, access: "inbound" }), true);
-    assert.equal(container.enforces({ kind: "network", outbound: true, access: "outbound" }), false);
+    assert.equal(container.enforces({ kind: "network", outbound: true, access: "outbound" }), true);
     assert.equal(container.enforces({ kind: "devices" }), false);
   });
 });
@@ -727,6 +726,59 @@ describe("container adapter — network translation", () => {
     assert.equal(result.ok, false);
     assert.equal(result.reason, "isolation_not_enforced");
     assert.ok(result.detail.includes("missing_publish:8080"));
+  });
+
+  it("puts an approved outbound connection on a per-instance network that is not internal", async () => {
+    const engine = new FakeEngine();
+    const container = adapter(engine);
+    const app = {
+      ...APP,
+      permissions: [{ kind: "network", access: "outbound", decision: "approved" }],
+    };
+    const result = await container.create(app);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const args = engine.find("create").args;
+    assert.equal(args.includes("--publish"), false);
+    const network = args[args.indexOf("--network") + 1];
+    assert.equal(network, "ros-net-notes");
+    const created = engine.findAll("network").find((call) => call.args[1] === "create");
+    assert.ok(created, "a per-instance network is expected");
+    assert.equal(created.args.includes("--internal"), false);
+  });
+
+  it("publishes an approved port loopback-only on a non-internal network when outbound is also approved", async () => {
+    const engine = new FakeEngine();
+    const container = adapter(engine);
+    const app = {
+      ...APP,
+      permissions: [
+        { kind: "network", access: "inbound", port: 8080, decision: "approved" },
+        { kind: "network", access: "outbound", decision: "approved" },
+      ],
+    };
+    const result = await container.create(app);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    const args = engine.find("create").args;
+    assert.equal(args[args.indexOf("--publish") + 1], "127.0.0.1:8080:8080/tcp");
+    const network = args[args.indexOf("--network") + 1];
+    assert.equal(network, "ros-net-notes");
+    const created = engine.findAll("network").find((call) => call.args[1] === "create");
+    assert.ok(created);
+    assert.equal(created.args.includes("--internal"), false);
+  });
+
+  it("refuses an outbound container whose network does not match what was asked for", async () => {
+    const engine = new FakeEngine({ faults: { network: "bridge" } });
+    const container = adapter(engine);
+    const app = {
+      ...APP,
+      permissions: [{ kind: "network", access: "outbound", decision: "approved" }],
+    };
+    const result = await container.create(app);
+    assert.equal(result.ok, false);
+    assert.equal(result.reason, "isolation_not_enforced");
+    assert.ok(result.detail.some((entry) => entry.startsWith("network_not_disabled")));
+    assert.equal(engine.containers.size, 0);
   });
 });
 

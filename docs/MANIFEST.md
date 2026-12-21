@@ -121,6 +121,7 @@ An `oci` manifest names an image that runs in a container. The full design is in
 | --- | --- | --- |
 | `image` | Yes | The image reference, **pinned by digest** |
 | `entrypoint` | No | A string, or an array of arguments, to run instead of the image's own |
+| `command` | No | An array of arguments (at most 64, each at most 500 characters) passed to the image after the image reference, exactly as given — never through a shell |
 | `env` | No | Environment variables; the key must match `^[A-Za-z_][A-Za-z0-9_]{0,63}$` |
 | `services` | No | Up to eight services for a multi-service application |
 
@@ -170,7 +171,14 @@ separators are removed, and a traversal segment is refused outright
 grant cannot be made to cover a path the broker would not open.
 
 A request that names a root the service does not know is refused at install time
-(`unknown_root`). A request that names a **system** root is refused
+(`unknown_root`). Two symbolic root names are exceptions: `@app-data` resolves at
+install to the instance's private data root (`app-data:<id>`, created under the state
+directory), and `@home` resolves to the installing owner's home root (the configured
+user root owned by the owner). If either cannot be resolved the install is refused.
+Grants are then created against the resolved root, so the manifest stored with the
+installation names a real root.
+
+A request that names a **system** root is refused
 (`system_root_not_grantable`) — system configuration is host-managed and is never
 handed to an application. A request that names a **user** root owned by somebody else
 is refused (`permission_root_not_owned`). A `read-write` request against a read-only

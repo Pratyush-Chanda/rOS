@@ -476,11 +476,12 @@ Still outstanding: interactive checks in non-headless browsers, Safari coverage,
 
 Run against the current checkout with Node.js v24:
 
-- `node --test host/test/*.test.js` — 599 checks, 0 failures (548 before Stage 9). The glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version.
+- `node --test host/test/*.test.js` — 671 checks, 0 failures (548 before Stage 9). The glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version.
 - `host/test/compose.test.js` — 51 checks, 0 failures: document shape, digest-pinned images (tag images refused with `image_not_pinned`), storage grants only inside configured roots, port publication on loopback only, `mem_limit`/`cpus` resources, and every refusal category (privileged mode, host networking, added capabilities, devices, networks, root user, unrecognised keys).
+- `host/test/compose-corpus.test.js` — 32 checks, 0 failures: the R3.1 Compose import analyser over CasaOS-pattern fixtures — tagged images resolved to digests (note recorded), digest-pinned images passed through, `/DATA/AppData/$AppID` mapped to `@app-data`, `/DATA/<folder>` mapped to `@home`, named volumes stored under `@app-data/volumes/<name>`, loopback-only TCP ports, deploy limits, `command`, `x-casaos` display metadata with hostile-icon rejection, variables (`$AppID`, `$PUID`, `$PGID`, `$TZ`, `$$`), and every refusal category (unresolvable image, unknown variable, privileged mode, host networking, devices, added capabilities, out-of-root bind mounts including the Docker socket, UDP/non-loopback/bare/range ports, invalid service names, unsupported deploy keys, `deploy.replicas` > 1).
 - Acceptance run (throwaway script kept outside the repository): 8 valid applications (web, db, cache, worker, proxy, api, tool, queue) translate to valid manifests, and 3 blocked applications (tag-named image, bind mount outside configured roots, privileged mode) are refused with the expected reasons.
 
-Not verified: the browser UI compatibility badge (plan item 9.8 — no manifest field carries a Compose origin yet), and end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; translated output is validated by `validateManifest` instead). Neither blocks Stage 9 exit criteria; both are recorded for the final report.
+Not verified: browser UI compatibility badge rendering (plan item 9.8 — desktop work tracked in R4; manifests carry `source: "compose"` so the desktop can identify Compose-originated apps), and end-to-end install of a translated manifest through the `oci` container adapter (container execution is off by default; translated output is validated by `validateManifest` instead). Neither blocks Stage 9 exit criteria; both are recorded for the final report.
 
 ### Container runtime verification (Stage 5)
 

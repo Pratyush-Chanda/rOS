@@ -63,7 +63,7 @@ function isPlainObject(value) {
 }
 
 /** Normalise an absolute host path lexically: no ".." segments, no trailing slashes. */
-function normaliseHostPath(input) {
+export function normaliseHostPath(input) {
   if (!isString(input) || !input.startsWith("/")) return null;
   const segments = [];
   for (const raw of input.split("/")) {
@@ -75,12 +75,12 @@ function normaliseHostPath(input) {
 }
 
 /** True when `path` is `root` or lies beneath `root`; both already normalised. */
-function isWithin(path, root) {
+export function isWithin(path, root) {
   return path === root || path.startsWith(root + "/");
 }
 
 /** Validate and normalise the configured storage roots for bind-mount checks. */
-function prepareRoots(storageRoots) {
+export function prepareRoots(storageRoots) {
   const roots = [];
   for (const root of storageRoots ?? []) {
     if (!isPlainObject(root) || !isString(root.id) || !root.id || !isString(root.path)) {
@@ -93,21 +93,21 @@ function prepareRoots(storageRoots) {
   return roots;
 }
 
-function findRoot(roots, hostPath) {
+export function findRoot(roots, hostPath) {
   for (const root of roots) {
     if (isWithin(hostPath, root.path)) return root;
   }
   return null;
 }
 
-function portNumber(text) {
+export function portNumber(text) {
   if (!isString(text) || !PORT.test(text)) return null;
   const value = Number(text);
   return value >= 1 && value <= 65535 ? value : null;
 }
 
 /** Parse one Compose "ports" entry into a published host port number. */
-function parsePort(entry) {
+export function parsePort(entry) {
   if (!isString(entry)) return null;
   let rest = entry;
   if (rest.endsWith("/tcp")) {
@@ -219,7 +219,7 @@ function parseEnvironment(value) {
   return null;
 }
 
-function refuse(reason, detail) {
+export function refuse(reason, detail) {
   return { ok: false, reason, detail: detail ?? null };
 }
 

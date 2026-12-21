@@ -154,6 +154,20 @@ function validateRuntime(runtime) {
     return { ok: false, reason: "invalid_runtime" };
   }
 
+  if (runtime.command !== undefined) {
+    if (
+      !Array.isArray(runtime.command) ||
+      runtime.command.length === 0 ||
+      runtime.command.length > 64 ||
+      !runtime.command.every(
+        (part) => typeof part === "string" && part.length > 0 && part.length <= 500,
+      )
+    ) {
+      return { ok: false, reason: "invalid_runtime" };
+    }
+    value.command = runtime.command.map((part) => part.slice(0, 500));
+  }
+
   // A container runtime runs an image. The image has to be named by digest:
   // a tag is a name that can be pointed at different content later, so a tag
   // is not an identity and cannot be pinned.
@@ -207,6 +221,16 @@ function validateRuntime(runtime) {
             return { ok: false, reason: "invalid_runtime" };
           }
           entry.entrypoint = service.entrypoint.map((part) => part.slice(0, 500));
+        }
+        if (Array.isArray(service.command)) {
+          if (
+            service.command.length === 0 ||
+            service.command.length > 64 ||
+            !service.command.every((part) => typeof part === "string" && part.length > 0 && part.length <= 500)
+          ) {
+            return { ok: false, reason: "invalid_runtime" };
+          }
+          entry.command = service.command.map((part) => part.slice(0, 500));
         }
         services.push(entry);
       }

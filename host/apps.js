@@ -146,6 +146,58 @@ export function createAppManager({
   }
 
   /**
+   * Resolve symbolic storage roots before a manifest's requests are checked.
+   *
+   * @app-data -> the instance's private data root `app-data:<id>`, provisioned
+   *   here (idempotent) so that a grant can name it. @home -> the installing
+   *   owner's home root: exactly one configured user root owned by the owner.
+   *   Any other root starting with "@" is unknown. Returns a manifest copy
+   *   whose storage requests name resolved roots, or a refusal.
+   */
+  function resolveStorageRoots(manifest, owner) {
+    const permissions = isPlainObject(manifest.permissions) ? manifest.permissions : null;
+    const storage = permissions && Array.isArray(permissions.storage) ? permissions.storage : null;
+    if (!storage) return { ok: true, manifest };
+
+    const requests = [];
+    for (const request of storage) {
+      if (!isPlainObject(request) || typeof request.root !== "string") {
+        requests.push(request);
+        continue;
+      }
+      if (request.root === "@app-data") {
+        const dataRoot = provisionDataRoot(manifest.id);
+        if (!dataRoot.ok || !dataRoot.root) {
+          return { ok: false, reason: "storage_unavailable", detail: "app data root" };
+        }
+        rootById.set(dataRoot.root.id, dataRoot.root);
+        requests.push({ ...request, root: dataRoot.root.id });
+      } else if (request.root === "@home") {
+        const homes = storageRoots.filter((root) => root.kind === "user" && root.owner === owner);
+        if (homes.length === 0) {
+          return { ok: false, reason: "home_root_not_available", detail: owner };
+        }
+        if (homes.length > 1) {
+          return { ok: false, reason: "home_root_ambiguous", detail: owner };
+        }
+        requests.push({ ...request, root: homes[0].id });
+      } else if (request.root.startsWith("@")) {
+        return { ok: false, reason: "unknown_symbolic_root", detail: request.root };
+      } else {
+        requests.push(request);
+      }
+    }
+
+    return {
+      ok: true,
+      manifest: {
+        ...manifest,
+        permissions: { ...permissions, storage: requests },
+      },
+    };
+  }
+
+  /**
    * Build the permission request list for a manifest.
    *
    * The key carries the access level as well as the root and the path, so that a
@@ -352,7 +404,7 @@ export function createAppManager({
   async function install({ id, owner, actor = null, isAdmin = false, access = [] }) {
     const entry = catalogue.get(id);
     if (!entry) return { ok: false, reason: "not_in_catalogue" };
-    const manifest = entry.manifest;
+    let manifest = entry.manifest;
 
     const state = load();
     if (findRecord(state, id)) return { ok: false, reason: "already_installed" };
@@ -360,6 +412,9 @@ export function createAppManager({
     if (!runtimes.supports(manifest.runtime.kind)) {
       return { ok: false, reason: "runtime_not_supported", detail: manifest.runtime.kind };
     }
+    const resolved = resolveStorageRoots(manifest, owner);
+    if (!resolved.ok) return resolved;
+    manifest = resolved.manifest;
     const requests = checkRequests(manifest, owner);
     if (!requests.ok) return requests;
 
@@ -498,10 +553,13 @@ export function createAppManager({
     if (!target || !target.manifest) {
       return { ok: false, reason: "no_rollback_available" };
     }
-    const manifest = target.manifest;
+    let manifest = target.manifest;
     if (!runtimes.supports(manifest.runtime.kind)) {
       return { ok: false, reason: "runtime_not_supported", detail: manifest.runtime.kind };
     }
+    const resolved = resolveStorageRoots(manifest, stored.owner);
+    if (!resolved.ok) return resolved;
+    manifest = resolved.manifest;
     const requests = checkRequests(manifest, stored.owner);
     if (!requests.ok) return requests;
 
@@ -560,13 +618,16 @@ export function createAppManager({
     }
     const entry = catalogue.get(id);
     if (!entry) return { ok: false, reason: "not_in_catalogue" };
-    const manifest = entry.manifest;
+    let manifest = entry.manifest;
     const comparison = compareVersions(manifest.version, stored.version);
     if (comparison === 0) return { ok: false, reason: "already_current" };
     if (comparison < 0) return { ok: false, reason: "not_newer" };
     if (!runtimes.supports(manifest.runtime.kind)) {
       return { ok: false, reason: "runtime_not_supported", detail: manifest.runtime.kind };
     }
+    const resolved = resolveStorageRoots(manifest, stored.owner);
+    if (!resolved.ok) return resolved;
+    manifest = resolved.manifest;
     const requests = checkRequests(manifest, stored.owner);
     if (!requests.ok) return requests;
 
