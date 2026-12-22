@@ -534,4 +534,144 @@ describe("Stage 10: Files app host service endpoints", () => {
     });
     assert.equal(second.status, 404);
   });
+
+  it("stars and unstars items and lists starred paths", async () => {
+    // Star hello.txt
+    const starRes = await api("POST", "/files/star", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "hello.txt" },
+    });
+    assert.equal(starRes.status, 200);
+    assert.equal(starRes.body.starred, true);
+
+    // List starred
+    const listRes = await api("GET", "/files/starred?root=home-alice", {
+      cookie: userCookie,
+    });
+    assert.equal(listRes.status, 200);
+    assert.ok(Array.isArray(listRes.body.paths));
+    assert.ok(listRes.body.paths.includes("hello.txt"));
+
+    // Unstar hello.txt
+    const unstarRes = await api("DELETE", "/files/star?root=home-alice&path=hello.txt", {
+      cookie: userCookie,
+      csrf: userCsrf,
+    });
+    assert.equal(unstarRes.status, 200);
+    assert.equal(unstarRes.body.starred, false);
+
+    // List starred again: empty
+    const afterRes = await api("GET", "/files/starred?root=home-alice", {
+      cookie: userCookie,
+    });
+    assert.equal(afterRes.status, 200);
+    assert.ok(!afterRes.body.paths.includes("hello.txt"));
+  });
+
+  it("creates and resolves a share link without a password", async () => {
+    // Create a share link
+    const createRes = await api("POST", "/files/share", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "hello.txt" },
+    });
+    assert.equal(createRes.status, 200);
+    assert.ok(typeof createRes.body.token === "string");
+    assert.ok(createRes.body.token.length > 0);
+    assert.equal(createRes.body.passwordProtected, false);
+
+    // Resolve the share link (no session needed)
+    const resolveRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}`, {
+      method: "GET",
+      headers: { Origin: ORIGIN },
+    });
+    assert.equal(resolveRes.status, 200);
+    const resolveBody = await resolveRes.json();
+    assert.equal(resolveBody.root, "home-alice");
+    assert.equal(resolveBody.path, "hello.txt");
+    assert.equal(resolveBody.passwordProtected, false);
+  });
+
+  it("creates and verifies a password-protected share link", async () => {
+    // Create a share link with a password
+    const createRes = await api("POST", "/files/share", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "hello.txt", password: "secret-share-1234" },
+    });
+    assert.equal(createRes.status, 200);
+    assert.equal(createRes.body.passwordProtected, true);
+
+    // Wrong password
+    const wrongRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ password: "wrong-password" }),
+    });
+    assert.equal(wrongRes.status, 403);
+
+    // Right password
+    const rightRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}/verify`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Origin: ORIGIN },
+      body: JSON.stringify({ password: "secret-share-1234" }),
+    });
+    assert.equal(rightRes.status, 200);
+    const rightBody = await rightRes.json();
+    assert.equal(rightBody.root, "home-alice");
+    assert.equal(rightBody.path, "hello.txt");
+  });
+
+  it("refuses an expired share link", async () => {
+    // Create a share link that expires immediately (1 ms)
+    const createRes = await api("POST", "/files/share", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "hello.txt", expiresInMs: 1 },
+    });
+    assert.equal(createRes.status, 200);
+
+    // Wait for expiry
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    const resolveRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}`, {
+      method: "GET",
+      headers: { Origin: ORIGIN },
+    });
+    assert.equal(resolveRes.status, 410);
+  });
+
+  it("includes mime type in entries and read responses (typed paths)", async () => {
+    // Write a text file and a JSON file
+    await api("PUT", "/files/file?root=home-alice&path=typed.txt", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { content: "typed content", createOnly: false },
+    });
+    await api("PUT", "/files/file?root=home-alice&path=data.json", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { content: '{"key":"value"}', createOnly: false },
+    });
+
+    // Entries include mime types
+    const listRes = await api("GET", "/files/entries?root=home-alice", {
+      cookie: userCookie,
+    });
+    assert.equal(listRes.status, 200);
+    const txtEntry = listRes.body.entries.find((e) => e.name === "typed.txt");
+    const jsonEntry = listRes.body.entries.find((e) => e.name === "data.json");
+    assert.ok(txtEntry);
+    assert.ok(jsonEntry);
+    assert.equal(txtEntry.mime, "text/plain");
+    assert.equal(jsonEntry.mime, "application/json");
+
+    // Read response includes mime type
+    const readRes = await api("GET", "/files/file?root=home-alice&path=typed.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(readRes.status, 200);
+    assert.equal(readRes.body.mime, "text/plain");
+  });
 });

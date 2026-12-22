@@ -206,6 +206,36 @@ describe("storage broker", () => {
     }
   });
 
+  it("container symlink non-following (Stage 10.18)", async () => {
+    // Simulate a container scenario: a symlink is mounted into the root's
+    // filesystem pointing at a host path outside the root. The storage broker
+    // must never follow it, even when the symlink name looks innocuous.
+    const link = path.join(userDir, "container-mount");
+    fs.symlinkSync(outsideDir, link);
+    try {
+      // Listing through the symlink must be refused.
+      const listed = await storage.list("user", "container-mount");
+      assert.equal(listed.ok, false);
+      assert.equal(listed.reason, "symlink_not_allowed");
+
+      // Reading a file through the symlink must be refused.
+      const read = await storage.readText("user", "container-mount/secret.txt");
+      assert.equal(read.ok, false);
+      assert.equal(read.reason, "symlink_escape");
+
+      // Writing through the symlinked directory must be refused as an escape.
+      const write = await storage.writeText("user", "container-mount/evil.txt", "pwned");
+      assert.equal(write.ok, false);
+      assert.equal(write.reason, "symlink_escape");
+
+      // The outside file must be untouched.
+      assert.equal(fs.readFileSync(path.join(outsideDir, "secret.txt"), "utf8"), "secret");
+      assert.ok(!fs.existsSync(path.join(outsideDir, "evil.txt")));
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
   it("refuses to write into a read-only root", async () => {
     const result = await storage.writeText("ro", "x.txt", "nope");
     assert.equal(result.ok, false);

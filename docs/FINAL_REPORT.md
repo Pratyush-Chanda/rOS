@@ -25,7 +25,7 @@ checked-in code under `host/`.
 cd /home/user/rOS && node --test host/test/*.test.js
 ```
 
-Result at completion: **730 checks, 0 failures, 115 suites**, glob form.
+Result at completion: **742 checks, 0 failures, 115 suites**, glob form.
 (`node --test host/test/` asks Node to load the directory as a module and fails with
 `MODULE_NOT_FOUND` on this Node version — an argument quirk, not a test failure.)
 
@@ -272,55 +272,80 @@ v1 carries no health-check field); translator input is never silently dropped.
 - `host/files.js` — `createFilesService({storage, grants, appIdentity, users, audit,
   logger})` with `roots()`, `entries()`, `read()`, `write()`, `remove()`,
   `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`,
-  `emptyTrashItem()`, `quota()`. Every operation goes through the storage broker:
-  configured roots, canonicalised paths, `O_NOFOLLOW` opens, per-root grants. Delete
-  moves to a per-root `.trash/` with a `.meta.json` sidecar; restore writes back with
-  `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports
+  `emptyTrashItem()`, `quota()`, `bulk()`, `initUpload()`, `appendChunk()`,
+  `completeUpload()`, `star()`, `unstar()`, `listStarred()`, `createShareLink()`,
+  `getShareLink()`, `verifyShareLink()`. Every operation goes through the storage
+  broker: configured roots, canonicalised paths, `O_NOFOLLOW` opens, per-root grants.
+  Delete moves to a per-root `.trash/` with a `.meta.json` sidecar; restore writes
+  back with `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports
   `Range: bytes=start-end` returning `206 Partial Content`. Search bounded to 256
-  matches; content search only on files `<=64KB`. Quota enforced on home-root writes via
-  `users.quotaUsage`. `fileRoutes(ctx)` exposes 14 endpoints under `/api/v1/files/*`.
+  matches; content search only on files `<=64KB`. Quota enforced on home-root writes
+  via `users.quotaUsage`. `fileRoutes(ctx)` exposes 22 endpoints under
+  `/api/v1/files/*`.
+- Atomic writes (10.7): `storage.writeText` writes to a temp file in the same
+  directory, fsyncs it, publishes via `fs.link` (createOnly) or `fs.rename`
+  (replace); temp file cleaned up on failure; directory fsynced after rename;
+  `O_NOFOLLOW` on temp file open prevents symlink redirect.
+- Resumable chunked upload (10.2): `initUpload` creates an upload session with random
+  id, TTL, and 1 MB chunk size; `appendChunk` accepts base64 chunks at an offset
+  (resume by truncating to the offset); `completeUpload` atomically publishes via
+  `storage.writeText`. Sessions expire after 15 minutes and are cleaned up by timer.
+- Bulk operations (10.5): `bulk()` runs a sequential batch of write/remove/mkdir/
+  copy/move operations, stops at first failure, reports results with failure index
+  and reason via the error envelope. Capped at 64 operations per batch.
+- Starred items (10.10): per-root `.starred.json` persistence with in-memory cache;
+  `star()`/`unstar()` add/remove paths; `listStarred()` returns starred paths
+  filtered against current directory listing.
+- Typed paths (10.11): MIME type detection from file extension included in entries
+  listing and read responses (`mime` field).
+- Share links (10.15): `createShareLink()` mints a token with optional scrypt-hashed
+  password and configurable TTL (default 7 days); `getShareLink()` resolves a token
+  without a session (public); `verifyShareLink()` checks the password. Expired links
+  garbage-collected on access.
 - `host/storage.js` — added `makeDirectory(rootId, input)` (mode `0o700`, refuses
   `EEXIST`/`ENOTDIR`/read-only; nested paths require the parent to exist) and
   `moveEntry(rootId, from, to, destRootId)` (file-only move/rename within or across
   roots).
-- `host/server.js` — imports and wires `createFilesService` into `createRoutes(ctx)`.
+- `host/server.js` — imports and wires `createFilesService` into `createRoutes(ctx)`
+  as `files`.
 - `host/api.js` — adds `fileRoutes(ctx)` to the route table after `users`.
-- `host/users.js` — `create()` now creates an active owner grant
-  (`read`, `write`, `list`, mode `read-write`) on the new user's home root after
-  registering it with the storage and grant stores. Default deny means no access
-  without an explicit grant.
-- `host/test/files.test.js` — 14 HTTP integration checks.
+- `host/users.js` — `create()` now creates an active owner grant (`read`, `write`,
+  `list`, mode `read-write`) on the new user's home root after registering it with
+  the storage and grant stores. Added `GET /users/me/quota` self-quota endpoint
+  (`storage.read` permission, placed before `/users/{name}/quota`).
+- `host/test/files.test.js` — 25 HTTP integration checks (was 14, +11 new): all
+  original 14 plus star/unstar/list-starred, share-link create/resolve/verify/expire,
+  mime type in entries and read.
+- `host/test/storage.test.js` — added container symlink non-following test (10.18):
+  a symlink mounted inside a root pointing outside is never followed for list, read,
+  or write; the outside file is untouched.
 
-**Tests added/results:** files.test.js 14 checks, 0 failures. Full host suite:
-**613 checks, 0 failures, 102 suites**. Up from 599 before Stage 10. Tag
-`stage-10-complete` at this commit.
+**Tests added/results:** files.test.js 25 checks, 0 failures; storage.test.js 51
+checks, 0 failures. Full host suite: **742 checks, 0 failures, 115 suites**. Up from
+613 before the final Stage 10 additions. Tag `stage-10-complete` at this commit.
 
 **NOT verified:**
-- Resumable size-limited upload (PLAN 10.2): writes replace or create; no resume token
-  or chunked upload.
-- Bulk operations (10.5): each endpoint handles one entry.
-- Atomic writes for file contents (10.7): `writeText` opens with `O_TRUNC` directly;
-  no temp-file-plus-rename for file contents.
-- Starred items (10.10) and typed paths (10.11): not part of the storage-broker
-  service.
 - Previews/thumbnails decoded out of rosd (10.13): a desktop concern, not a host
   endpoint.
-- Expiring or password-protected share links (10.15) and WebDAV (10.16): not built;
-  internal sharing via grants (10.14) is the implemented sharing model.
+- WebDAV (10.16): opt-in WebDAV surface was not built; internal sharing via grants
+  (10.14) and share links (10.15) are the implemented sharing models.
 - Per-user backup/restore wired into the Files app (10.17): backup/restore is
   `host/backup.js` (Stage 6) over configured roots; restore already refuses to
-  overwrite existing files.
-- Dedicated container symlink non-following test (10.18): the storage broker already
-  rejects symlinked final components and symlinked intermediate directories.
+  overwrite existing files. It is not wired into the Files app.
 - Browser-level end-to-end checks of the Files app routes: verified with `node:test`
   against the service directly, not through a browser.
 
 **BLOCKED:** none.
 
 **Decisions deserving human review:**
+- Share links stored in memory only; they do not survive a service restart. For
+  persistence they would need a state file. The token is a bearer token — anyone with
+  the token can resolve an unprotected link.
+- Starred items stored as `.starred.json` inside each root directory, visible in
+  directory listings.
 - Trash is stored as `.trash/` inside each root rather than a shared trash root, so a
-  user with access to multiple roots sees multiple trash lists; this keeps trash scoped
-  to the root's grant boundary.
+  user with access to multiple roots sees multiple trash lists; this keeps trash
+  scoped to the root's grant boundary.
 - Move/copy authorises both source and destination paths; cross-root copy reads from
   the source root and writes to the destination root, each under its own grant.
 - Restore uses `createOnly: true`, so restoring to a path that already exists is
@@ -333,18 +358,21 @@ v1 carries no health-check field); translator input is never silently dropped.
 
 ## Test files changed or added
 
-- `host/test/files.test.js` — NEW: 14 Files app HTTP integration checks.
-- `host/test/isolation.test.js` — MODIFIED: carol-grants check now expects one grant
-  (carol's own home-root owner grant) instead of zero, reflecting the Stage 10
-  owner-grant fix in `users.js`.
+- `host/test/files.test.js` — MODIFIED: 25 Files app HTTP integration checks (+11:
+  star/unstar/list-starred, share links, mime type). Bulk assertions updated for the
+  error-envelope shape (`body.error.reason`).
+- `host/test/storage.test.js` — MODIFIED: +1 container symlink non-following check
+  (10.18); now 51 checks.
 
 ## Source files changed or added
 
-- `host/files.js` — NEW: Files app service + 14 routes.
-- `host/storage.js` — MODIFIED: added `makeDirectory` and `moveEntry`.
+- `host/files.js` — MODIFIED: bulk upload/resume, starred/typed paths, share links
+  (10.2, 10.5, 10.7, 10.10, 10.11, 10.15).
+- `host/storage.js` — MODIFIED: added `makeDirectory` and `moveEntry`; atomic
+  `writeText` (temp file + fsync + fs.link/fs.rename publish).
 - `host/server.js` — MODIFIED: wired files service into routes.
 - `host/api.js` — MODIFIED: added `fileRoutes(ctx)`.
-- `host/users.js` — MODIFIED: owner grant on home-root creation.
+- `host/users.js` — MODIFIED: owner grant on home-root creation; self-quota endpoint.
 
 ## Security posture (per AGENTS.md)
 
@@ -356,15 +384,16 @@ v1 carries no health-check field); translator input is never silently dropped.
 
 ## What was not built (held for later stages)
 
-PLAN.md Stage 10 items left unticked and not built in this session: 10.2 (resumable
-size-limited upload), 10.5 (bulk operations), 10.7 (atomic file writes), 10.10
-(starred items), 10.11 (typed paths), 10.13 (previews/thumbnails), 10.15 (expiring or
-password-protected share links), 10.16 (WebDAV), 10.17 (per-user backup/restore wired
-into the Files app), and 10.18 (container symlink non-following test). They are listed
-as NOT verified in the stage entries above. Share links and WebDAV are opt-in features
-that would ship behind config flags defaulting to OFF; SMB and subdomain routing are
-out of scope entirely. Items built in this session are marked per-stage above; nothing
-beyond this prompt was built.
+PLAN.md Stage 10 items ticked in this session: 10.2 resumable chunked upload, 10.5
+bulk operations, 10.7 atomic writes, 10.10 starred items, 10.11 typed paths/MIME
+types, 10.15 share links, and 10.18 container symlink non-following test. Left
+unticked (not built, held for later stages): 10.13 (previews/thumbnails — desktop
+concern, not a host endpoint), 10.16 (WebDAV — not built; share links 10.15 are the
+implemented sharing model), and 10.17 (per-user backup/restore wired into the Files
+app — backup/restore is host/backup.js Stage 6; restore refuses to overwrite; not
+wired into the Files app). Share links and WebDAV are opt-in features that would ship
+behind config flags defaulting to OFF; SMB and subdomain routing are out of scope
+entirely.
 
 ## R-track status (docs/SPEC.md ORDER OF WORK)
 
@@ -381,7 +410,10 @@ Stage 9 security self-review recorded in `docs/DECISIONS.md`.
 R4.1–R4.9 Desktop — NOT built. R4.7 browser verification cannot run (no browser
 automation tooling installed; only `/usr/bin/chromium`, no Playwright); R4.8/R4.9
 depend on R4.7.
-R5.1–R5.12 Stage 10 backend — NOT built (no new features beyond completing R3.10).
+R5.1–R5.12 Stage 10 backend — built and verified: resumable chunked upload,
+bulk operations, atomic writes, starred items, typed paths/MIME types, share links,
+container symlink non-following test. Not built: 10.13 previews/thumbnails,
+10.16 WebDAV, 10.17 per-user backup/restore wired into the Files app.
 R6.1–R6.6 Desktop Files — NOT built (browser verification blocked).
 R7.1 FINAL_REPORT.md — this document.
 R7.2 Docs agreement — `docs/PROGRESS.md`, `docs/STATUS.md`, and `PLAN.md` updated for

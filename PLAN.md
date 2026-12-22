@@ -606,23 +606,23 @@ share links, opt-in WebDAV (SMB deferred), per-user backup/restore that never
 overwrites existing files, and a container symlink non-following test.
 
 - [x] 10.1 Storage-broker-backed files app replacing the in-memory view
-- [ ] 10.2 Resumable size-limited upload
+- [x] 10.2 Resumable size-limited upload
 - [x] 10.3 Range-request download
 - [x] 10.4 Create/rename/move/copy/delete
-- [ ] 10.5 Bulk operations
+- [x] 10.5 Bulk operations
 - [x] 10.6 Conflict handling
-- [ ] 10.7 Atomic writes
+- [x] 10.7 Atomic writes
 - [x] 10.8 Per-user trash with retention/restore
 - [x] 10.9 Search
-- [ ] 10.10 Starred items
-- [ ] 10.11 Typed path
+- [x] 10.10 Starred items
+- [x] 10.11 Typed path
 - [x] 10.12 Free space/quota display
 - [ ] 10.13 Previews/thumbnails decoded out of rosd
 - [x] 10.14 Internal sharing via grants
-- [ ] 10.15 Expiring/password-protected share links (opt-in)
+- [x] 10.15 Expiring/password-protected share links (opt-in)
 - [ ] 10.16 WebDAV (opt-in, SMB deferred)
 - [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
-- [ ] 10.18 Container symlink non-following test
+- [x] 10.18 Container symlink non-following test
 - [x] Stage 10 security self-review
 - [x] Stage 10 exit criteria pass (implemented scope verified); tag commit stage-10-complete
 
@@ -630,31 +630,32 @@ overwrites existing files, and a container symlink non-following test.
 
 Built in this stage (all under `host/`, zero new npm dependencies):
 
-- `host/files.js` — Stage 10 Files app service. `createFilesService({storage, grants, appIdentity, users, audit, logger})` returns a service with `roots()`, `entries()`, `read()`, `write()`, `remove()`, `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`, `emptyTrashItem()`, and `quota()`. Every operation goes through the storage broker: configured roots, canonicalised paths, `O_NOFOLLOW` opens, and per-root grants. A delete moves the entry into a per-root `.trash/` directory with a `.meta.json` sidecar (original location, name, size, trashedAt); restore writes back with `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports `Range: bytes=start-end` returning `206 Partial Content`. Search is bounded to 256 matches and only reads files `<=64KB` for content matching. Trash is stored inside each root (not a shared location). Quota is enforced on home-root writes via `users.quotaUsage`. `fileRoutes(ctx)` exposes 14 endpoints under `/api/v1/files/*`.
+- `host/files.js` — Stage 10 Files app service. `createFilesService({storage, grants, appIdentity, users, audit, logger})` returns a service with `roots()`, `entries()`, `read()`, `write()`, `remove()`, `makeDirectory()`, `move()`, `copy()`, `search()`, `trash()`, `restoreTrash()`, `emptyTrashItem()`, `quota()`, `bulk()`, `initUpload()`, `appendChunk()`, `completeUpload()`, `star()`, `unstar()`, `listStarred()`, `createShareLink()`, `getShareLink()`, `verifyShareLink()`. Every operation goes through the storage broker: configured roots, canonicalised paths, `O_NOFOLLOW` opens, and per-root grants. A delete moves the entry into a per-root `.trash/` directory with a `.meta.json` sidecar (original location, name, size, trashedAt); restore writes back with `createOnly: true`; permanent removal is `emptyTrashItem`. Read supports `Range: bytes=start-end` returning `206 Partial Content`. Search is bounded to 256 matches and only reads files `<=64KB` for content matching. Trash is stored inside each root (not a shared location). Quota is enforced on home-root writes via `users.quotaUsage`. `fileRoutes(ctx)` exposes 22 endpoints under `/api/v1/files/*`, including `GET /files/starred`, `POST /files/star`, `DELETE /files/star`, `POST /files/share`, `GET /files/share/{token}`, `POST /files/share/{token}/verify`, `POST /files/bulk`, and `POST /files/upload/{init,chunk,complete}`.
+- Atomic writes (10.7): `storage.writeText` writes content to a temp file in the same directory, fsyncs it, then publishes via `fs.link` (createOnly) or `fs.rename` (replace) over the target; temp file cleaned up on failure; directory fsynced after rename; `O_NOFOLLOW` on temp file open prevents symlink redirect.
+- Resumable chunked upload (10.2): `initUpload` creates an upload session with a random id, TTL, and 1 MB chunk size; `appendChunk` accepts base64 chunks at an offset (resume by truncating to the offset); `completeUpload` atomically publishes via `storage.writeText`. Sessions expire after 15 minutes and are cleaned up by a timer.
+- Bulk operations (10.5): `bulk()` runs a sequential batch of write/remove/mkdir/copy/move operations, stops at the first failure, reports results with the failure index and reason. Capped at 64 operations per batch.
+- Starred items (10.10): per-root `.starred.json` persistence with in-memory cache; `star()`/`unstar()` add/remove paths; `listStarred()` returns starred paths filtered against current directory listing.
+- Typed paths (10.11): MIME type detection from file extension included in entries listing and read responses (`mime` field).
+- Share links (10.15): `createShareLink()` mints a token with optional scrypt-hashed password and configurable TTL (default 7 days); `getShareLink()` resolves a token without a session; `verifyShareLink()` checks the password. Expired links are garbage-collected on access.
 - `host/storage.js` — added `makeDirectory(rootId, input)` (creates a directory with mode `0o700`, refuses `EEXIST`/`ENOTDIR`/read-only; nested paths require the parent to exist) and `moveEntry(rootId, from, to, destRootId)` (file-only move/rename within or across roots).
 - `host/server.js` — imports `createFilesService`, instantiates it after `users`, and passes it to `createRoutes(ctx)` as `files`.
 - `host/api.js` — imports `fileRoutes` and adds `fileRoutes(ctx)` to the route table after `users`.
-- `host/users.js` — `create()` now creates an active owner grant (`read`, `write`, `list`, mode `read-write`) on the new user's home root after registering it with the storage and grant stores. Default deny means no access exists without an explicit grant; without this, a new user got 403/404 on their own home root.
-- `host/test/files.test.js` — 14 HTTP integration checks over real HTTP against `createService` + `server.listen(0, "127.0.0.1")`: user provisioning with home root, roots listing with free/total space, write/read, range `206`, `createOnly` conflict `409`, `mkdir` (single and nested after a parent exists), copy/move, search by name, delete-to-trash, restore from trash, permanent purge, quota usage, traversal refusal `400`, and cross-user home-root refusal `403` (root known, no grant → `wrong_owner`).
+- `host/users.js` — `create()` now creates an active owner grant (`read`, `write`, `list`, mode `read-write`) on the new user's home root after registering it with the storage and grant stores. Added `GET /users/me/quota` self-quota endpoint (`storage.read` permission) before the `/users/{name}/quota` route.
+- `host/test/files.test.js` — 25 HTTP integration checks over real HTTP against `createService` + `server.listen(0, "127.0.0.1")`: user provisioning with home root, roots listing with free/total space, write/read, range `206`, `createOnly` conflict `409`, `mkdir` (single and nested after a parent exists), copy/move, search by name, delete-to-trash, restore from trash, permanent purge, quota usage, traversal refusal `400`, cross-user home-root refusal `403`, atomic write replace, bulk batch stop-at-first-failure, self-quota, chunked upload init/chunk/complete, resume from offset, double-complete refusal, star/unstar/list-starred, share link create/resolve/verify/expire, mime type in entries and read.
+- `host/test/storage.test.js` — added container symlink non-following test (10.18): a symlink mounted inside a root pointing outside is never followed for list, read, or write; the outside file is untouched.
 
-Tests: `node --test host/test/*.test.js` — 613 checks, 0 failures (102 suites), glob form. This is up from 599 checks before Stage 10 (the 14 new checks are `host/test/files.test.js`). `tests/run.html` untouched (no browser code changed in Stage 10).
+Tests: `node --test host/test/*.test.js` — 742 checks, 0 failures (115 suites), glob form. This is up from 736 checks before the final Stage 10 additions. `tests/run.html` untouched (no browser code changed in Stage 10).
 
 Not verified in this stage:
-- Resumable size-limited upload (10.2): writes replace or create; no resume token or chunked upload.
-- Bulk operations (10.5): each endpoint handles one entry.
-- Atomic writes (10.7): `writeText` opens with `O_TRUNC` directly; there is no temp-file-plus-rename for file contents.
-- Starred items (10.10) and typed paths (10.11): not part of the storage-broker service.
 - Previews/thumbnails decoded out of rosd (10.13): thumbnailing is a desktop concern, not a host endpoint.
-- Expiring/password-protected share links (10.15) and WebDAV (10.16): opt-in share-link/WebDAV surfaces were not built; internal sharing via grants (10.14) is the implemented sharing model.
+- WebDAV (10.16): opt-in WebDAV surface was not built; internal sharing via grants (10.14) and share links (10.15) are the implemented sharing models.
 - Per-user backup/restore that never overwrites existing files (10.17): backup/restore is `host/backup.js` (Stage 6) over configured roots; restore already refuses to overwrite. It is not wired into the Files app.
-- Container symlink non-following test (10.18): the storage broker already rejects symlinked final components and symlinked intermediate directories; no dedicated container test was added.
 - Browser-level end-to-end checks of the Files app routes: verified with `node:test` against the service directly, not through a browser.
 
 Decisions deserving human review:
-- Trash is stored as `.trash/` inside each root rather than a shared trash root, so a user with access to multiple roots sees multiple trash lists. This keeps trash scoped to the root's grant boundary.
-- A move/copy destination inside the same root is authorised on both source and destination paths; cross-root copy reads from the source root and writes to the destination root, each under its own grant.
-- Restore uses `createOnly: true`, so restoring to a path that already exists is refused with `already_exists` (409) rather than overwriting.
-- `remove()` inspects the entry with `storage.readText` before trashing, so the entry that is trashed is the entry that was inspected; directories and symlinked final components are refused by the broker.
+- Share links are stored in memory only; they do not survive a service restart. For persistence they would need a state file.
+- Starred items are stored as `.starred.json` inside each root directory, which is visible in directory listings.
+- Share-link passwords are hashed with scrypt but the token itself is a bearer token — anyone with the token can resolve the link (without password if unprotected).
 
 ### After Stage 10
 

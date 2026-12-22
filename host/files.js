@@ -19,6 +19,39 @@ import { API_PREFIX, json } from "./routes.js";
 import { APP_ID_HEADER } from "./appidentity.js";
 import { canonicalisePath } from "./storage.js";
 
+/** Simple extension -> MIME type map for typed paths (Stage 10.11). */
+const MIME_TYPES = {
+  ".txt": "text/plain",
+  ".html": "text/html",
+  ".htm": "text/html",
+  ".css": "text/css",
+  ".js": "text/javascript",
+  ".json": "application/json",
+  ".md": "text/markdown",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".pdf": "application/pdf",
+  ".zip": "application/zip",
+  ".rdi": "application/x-rdi",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".mp4": "video/mp4",
+};
+
+function mimeTypeFor(filename) {
+  const ext = path.extname(filename).toLowerCase();
+  return MIME_TYPES[ext] ?? "application/octet-stream";
+}
+
+/** A name safe to use as a trash directory entry: base name only, no separators. */
+function safeTrashName(originalName) {
+  const base = String(originalName ?? "file").replace(/\//g, "_").replace(/\0/g, "");
+  return `${Date.now()}-${crypto.randomBytes(8).toString("hex")}_${base}`;
+}
+
 /** Map a storage failure reason onto an HTTP status and error code. */
 const STORAGE_ERRORS = {
   unknown_root: [404, "not_found"],
@@ -73,6 +106,15 @@ const UPLOAD_MAX_SIZE = 100 * 1024 * 1024;
 /** In-memory upload sessions, keyed by upload id. */
 const uploadSessions = new Map();
 
+/** Starred paths per root, keyed by root id (Stage 10.10 starred items). */
+const starredState = new Map();
+
+/** Share links, keyed by token (Stage 10.15 share links). */
+const shareLinks = new Map();
+
+/** Share-link lifetime in milliseconds (7 days by default). */
+const SHARE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 /** Drop an upload session after its TTL so orphaned chunks do not accumulate forever. */
 function scheduleUploadCleanup(uploadId) {
   setTimeout(() => {
@@ -80,10 +122,77 @@ function scheduleUploadCleanup(uploadId) {
   }, UPLOAD_SESSION_TTL_MS).unref?.();
 }
 
-/** A name safe to use as a trash directory entry: base name only, no separators. */
-function safeTrashName(originalName) {
-  const base = String(originalName ?? "file").replace(/\//g, "_").replace(/\0/g, "");
-  return `${Date.now()}-${crypto.randomBytes(8).toString("hex")}_${base}`;
+/** Path of the per-root starred-items metadata file (Stage 10.10 starred items). */
+function starredFilePath(rootPath) {
+  return path.join(rootPath, ".starred.json");
+}
+
+/** Load starred paths for a root from disk, caching in memory. */
+function getStarred(rootId, rootPath) {
+  if (starredState.has(rootId)) return starredState.get(rootId);
+  const paths = new Set();
+  try {
+    const data = JSON.parse(fs.readFileSync(starredFilePath(rootPath), "utf8"));
+    if (Array.isArray(data.paths)) {
+      for (const p of data.paths) if (typeof p === "string") paths.add(p);
+    }
+  } catch {
+    // No starred file yet: empty set.
+  }
+  starredState.set(rootId, paths);
+  return paths;
+}
+
+/** Persist starred paths for a root to disk. */
+async function saveStarred(rootId, rootPath, paths) {
+  const data = JSON.stringify({ paths: [...paths] }, null, 2);
+  try {
+    await fs.writeFile(starredFilePath(rootPath), data, "utf8");
+  } catch {
+    // Best effort: the in-memory set remains authoritative for this session.
+  }
+  starredState.set(rootId, paths);
+}
+
+/** Add a path to a root's starred set. */
+async function starItem(rootId, rootPath, relativePath) {
+  const paths = getStarred(rootId, rootPath);
+  paths.add(relativePath);
+  await saveStarred(rootId, rootPath, paths);
+}
+
+/** Remove a path from a root's starred set. */
+async function unstarItem(rootId, rootPath, relativePath) {
+  const paths = getStarred(rootId, rootPath);
+  paths.delete(relativePath);
+  await saveStarred(rootId, rootPath, paths);
+}
+
+/** Generate a share-link token (Stage 10.15 share links). */
+function shareLinkToken() {
+  return crypto.randomBytes(24).toString("hex");
+}
+
+/** Hash an optional share-link password with scrypt. */
+async function hashSharePassword(password) {
+  if (!password) return null;
+  const salt = crypto.randomBytes(16);
+  const derived = crypto.scryptSync(password, salt, 64);
+  return `${salt.toString("hex")}:${derived.toString("hex")}`;
+}
+
+/** Verify a share-link password against a stored hash. */
+function verifySharePassword(password, stored) {
+  if (!stored) return !password;
+  if (!password) return false;
+  const [saltHex, derivedHex] = stored.split(":");
+  if (!saltHex || !derivedHex) return false;
+  try {
+    const derived = crypto.scryptSync(password, Buffer.from(saltHex, "hex"), 64);
+    return derived.toString("hex") === derivedHex;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -185,7 +294,7 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       const result = await storage.list(auth.rootId, auth.relativePath);
       if (!result.ok) return storageError(result.reason);
       record(session.user, "storage.list", `${result.root.id}/${result.path}`, "allowed", "grant");
-      return { ok: true, body: { root: result.root.id, path: result.path, entries: result.entries } };
+      return { ok: true, body: { root: result.root.id, path: result.path, entries: result.entries.map((e) => ({ ...e, type: e.type, mime: mimeTypeFor(e.name) })) } };
     },
 
     /** Read a file inside a granted root. */
@@ -209,7 +318,7 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
         status = 206;
       }
       record(session.user, "storage.read", `${result.root.id}/${result.path}`, "allowed", "grant");
-      return { ok: true, status, body: { root: result.root.id, path: result.path, content, size: result.size, modifiedAt: result.modifiedAt }, headers: range ? { "Content-Range": `bytes ${range.start}-${range.end}/${result.size}` } : {} };
+      return { ok: true, status, body: { root: result.root.id, path: result.path, content, size: result.size, modifiedAt: result.modifiedAt, mime: mimeTypeFor(result.path) }, headers: range ? { "Content-Range": `bytes ${range.start}-${range.end}/${result.size}` } : {} };
     },
 
     /** Write (create or replace) a file inside a granted root. */
@@ -371,7 +480,7 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
           if (matches.length >= limit) return;
           const entryPath = dir ? `${dir}/${entry.name}` : entry.name;
           if (entry.name.toLowerCase().includes(needle)) {
-            matches.push({ root: rootId, path: entryPath, type: entry.type, size: entry.size, modifiedAt: entry.modifiedAt });
+            matches.push({ root: rootId, path: entryPath, type: entry.type, size: entry.size, modifiedAt: entry.modifiedAt, mime: mimeTypeFor(entry.name) });
           }
           if (
             contentMatch &&
@@ -383,7 +492,7 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
             // large files for a content search.
             const file = await storage.readText(rootId, entryPath);
             if (file.ok && file.content.toLowerCase().includes(needle)) {
-              matches.push({ root: rootId, path: entryPath, type: "file", size: file.size, modifiedAt: file.modifiedAt });
+              matches.push({ root: rootId, path: entryPath, type: "file", size: file.size, modifiedAt: file.modifiedAt, mime: mimeTypeFor(entry.name) });
             }
           }
           if (entry.type === "directory") await scan(entryPath);
@@ -550,6 +659,101 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
 
       record(session.user, "storage.bulk", `operations:${operations.length}`, "allowed", "grant");
       return { ok: true, body: { results, completed: results.length, requested: operations.length } };
+    },
+
+    /** Star a path in a root (Stage 10.10 starred items). */
+    async star(session, headers, body) {
+      const rootId = typeof body?.root === "string" ? body.root : "";
+      const relativePath = typeof body?.path === "string" ? body.path : "";
+      if (!rootId || !relativePath) return json({ error: "invalid_input", reason: "invalid_path" }, 400);
+      const auth = authorise(session, headers, { rootId, relativePath, action: "read" });
+      if (!auth.ok) return auth.response;
+      const root = storage.root(rootId);
+      if (!root) return storageError("unknown_root");
+      await starItem(rootId, root.path, relativePath);
+      record(session.user, "storage.star", `${rootId}/${relativePath}`, "allowed", "grant");
+      return { ok: true, body: { root: rootId, path: relativePath, starred: true } };
+    },
+
+    /** Unstar a path in a root (Stage 10.10 starred items). */
+    async unstar(session, headers, query) {
+      const rootId = query.get("root") ?? "";
+      const relativePath = query.get("path") ?? "";
+      if (!rootId || !relativePath) return json({ error: "invalid_input", reason: "invalid_path" }, 400);
+      const auth = authorise(session, headers, { rootId, relativePath, action: "read" });
+      if (!auth.ok) return auth.response;
+      const root = storage.root(rootId);
+      if (!root) return storageError("unknown_root");
+      await unstarItem(rootId, root.path, relativePath);
+      record(session.user, "storage.unstar", `${rootId}/${relativePath}`, "allowed", "grant");
+      return { ok: true, body: { root: rootId, path: relativePath, starred: false } };
+    },
+
+    /** List starred entries in a root (Stage 10.10 starred items). */
+    async listStarred(session, headers, query) {
+      const rootId = query.get("root") ?? "";
+      const auth = authorise(session, headers, { rootId, relativePath: "", action: "list" });
+      if (!auth.ok) return auth.response;
+      const root = storage.root(rootId);
+      if (!root) return storageError("unknown_root");
+      const starred = getStarred(rootId, root.path);
+      const listing = await storage.list(rootId, "");
+      if (!listing.ok) return storageError(listing.reason);
+      const available = new Set(listing.entries.map((e) => e.name));
+      const starredPaths = [...starred].filter((p) => available.has(p.split("/").pop()));
+      record(session.user, "storage.list", `${rootId}/.starred`, "allowed", "grant");
+      return { ok: true, body: { root: rootId, paths: starredPaths } };
+    },
+
+    /** Create a share link for a path (Stage 10.15 share links). */
+    async createShareLink(session, headers, body) {
+      const rootId = typeof body?.root === "string" ? body.root : "";
+      const relativePath = typeof body?.path === "string" ? body.path : "";
+      const password = typeof body?.password === "string" ? body.password : undefined;
+      const expiresInMs = typeof body?.expiresInMs === "number" && body.expiresInMs > 0 ? body.expiresInMs : SHARE_LINK_TTL_MS;
+      if (!rootId || !relativePath) return json({ error: "invalid_input", reason: "invalid_path" }, 400);
+      const auth = authorise(session, headers, { rootId, relativePath, action: "read" });
+      if (!auth.ok) return auth.response;
+      const root = storage.root(rootId);
+      if (!root) return storageError("unknown_root");
+      const token = shareLinkToken();
+      const passwordHash = password ? await hashSharePassword(password) : null;
+      const now = Date.now();
+      shareLinks.set(token, {
+        rootId,
+        relativePath,
+        passwordHash,
+        createdAt: now,
+        expiresAt: now + expiresInMs,
+        createdBy: session.user,
+      });
+      record(session.user, "storage.share.create", `${rootId}/${relativePath}`, "allowed", "grant");
+      return { ok: true, body: { token, expiresAt: new Date(now + expiresInMs).toISOString(), passwordProtected: !!passwordHash } };
+    },
+
+    /** Resolve a share link to a path (Stage 10.15 share links). No session required. */
+    async getShareLink(token) {
+      const link = shareLinks.get(token);
+      if (!link) return { ok: false, response: json({ error: "not_found", reason: "unknown_share" }, 404) };
+      if (Date.now() > link.expiresAt) {
+        shareLinks.delete(token);
+        return { ok: false, response: json({ error: "gone", reason: "share_expired" }, 410) };
+      }
+      return { ok: true, body: { root: link.rootId, path: link.relativePath, passwordProtected: !!link.passwordHash } };
+    },
+
+    /** Verify a share-link password (Stage 10.15 share links). */
+    async verifyShareLink(token, password) {
+      const link = shareLinks.get(token);
+      if (!link) return { ok: false, response: json({ error: "not_found", reason: "unknown_share" }, 404) };
+      if (Date.now() > link.expiresAt) {
+        shareLinks.delete(token);
+        return { ok: false, response: json({ error: "gone", reason: "share_expired" }, 410) };
+      }
+      if (!verifySharePassword(password, link.passwordHash)) {
+        return { ok: false, response: json({ error: "permission_denied", reason: "share_password_mismatch" }, 403) };
+      }
+      return { ok: true, body: { root: link.rootId, path: link.relativePath } };
     },
 
     /** Initialise a resumable chunked upload (Stage 10.2). */
@@ -762,6 +966,51 @@ export function fileRoutes(ctx) {
       path: `${API_PREFIX}/files/bulk`,
       permission: "storage.write",
       handler: async ({ session, headers, body }) => files.bulk(session, headers, body),
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/files/starred`,
+      permission: "storage.list",
+      handler: async ({ session, headers, query }) => files.listStarred(session, headers, query),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/star`,
+      permission: "storage.read",
+      handler: async ({ session, headers, body }) => files.star(session, headers, body),
+    },
+    {
+      method: "DELETE",
+      path: `${API_PREFIX}/files/star`,
+      permission: "storage.read",
+      handler: async ({ session, headers, query }) => files.unstar(session, headers, query),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/share`,
+      permission: "storage.read",
+      handler: async ({ session, headers, body }) => files.createShareLink(session, headers, body),
+    },
+    {
+      method: "GET",
+      path: `${API_PREFIX}/files/share/{token}`,
+      public: true,
+      handler: async ({ params }) => {
+        const result = await files.getShareLink(params.token);
+        if (!result.ok) return result.response;
+        return json(result.body);
+      },
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/share/{token}/verify`,
+      public: true,
+      handler: async ({ params, body }) => {
+        const password = typeof body?.password === "string" ? body.password : undefined;
+        const result = await files.verifyShareLink(params.token, password);
+        if (!result.ok) return result.response;
+        return json(result.body);
+      },
     },
     {
       method: "POST",
