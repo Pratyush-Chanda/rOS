@@ -32,6 +32,9 @@ import { updatesRoutes } from "./updates.js";
 import { userRoutes } from "./users.js";
 import { fileRoutes } from "./files.js";
 import { uploadRoutes } from "./files-upload.js";
+import { bulkRoutes } from "./files-bulk.js";
+import { starredRoutes } from "./files-starred.js";
+import { shareRoutes } from "./files-share.js";
 
 export const API_PREFIX = "/api/v1";
 
@@ -231,6 +234,9 @@ function stage6Routes(ctx) {
   if (ctx.users) groups.push(userRoutes(ctx));
   if (ctx.files) groups.push(fileRoutes(ctx));
   if (ctx.uploads) groups.push(uploadRoutes(ctx));
+  if (ctx.bulk) groups.push(bulkRoutes(ctx));
+  if (ctx.starred) groups.push(starredRoutes(ctx));
+  if (ctx.shareLinks) groups.push(shareRoutes(ctx));
   if (ctx.backups) groups.push(backupRoutes(ctx));
   if (ctx.repository) groups.push(repositoryRoutes(ctx));
   if (ctx.tasks) groups.push(tasksRoutes(ctx));

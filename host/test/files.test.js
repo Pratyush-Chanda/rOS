@@ -51,6 +51,7 @@ before(async () => {
     storageRoots: [],
     session: { lifetimeSeconds: 3600, idleTimeoutSeconds: 900, maxPerUser: 32 },
     limits: { maxRequestBytes: 65536, maxResponseBytes: 8388608, ratePerMinute: 600 },
+    shareLinks: true,
   });
 
   const created = createService({ config, logger, audit });

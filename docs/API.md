@@ -582,9 +582,16 @@ refused the same way when the host resolves to a non-public address
 ### 6.7 Files (Stage 10)
 
 The file endpoints are implemented in `host/files.js` with resumable uploads in
-`host/files-upload.js`. Every file route needs both its route permission and an
-active grant covering the root, the path, and the action; the two share-link
-resolution routes are public and require no session.
+`host/files-upload.js`. Bulk operations live in `host/files-bulk.js` (capped at
+`MAX_BULK_OPERATIONS` = 64 operations per batch, stopping at the first failure
+and reporting per-item results). Starred items live in `host/files-starred.js`
+and are persisted per user at `<stateDir>/user-state/<userId>/starred.json`,
+never inside a storage root. Share links live in `host/files-share.js` and are
+opt-in: the `shareLinks` config flag defaults to `false`, the share-link routes
+are only registered when it is explicitly enabled, and links live in memory only
+(they do not survive a restart). Every file route needs both its route
+permission and an active grant covering the root, the path, and the action; the
+two share-link resolution routes are public and require no session.
 
 | Method | Path | Permission | Stage | Description |
 | --- | --- | --- | --- | --- |

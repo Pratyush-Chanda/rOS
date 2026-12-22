@@ -43,6 +43,9 @@ import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
 import { createFilesService } from "./files.js";
 import { createUploadService } from "./files-upload.js";
+import { createBulkService } from "./files-bulk.js";
+import { createStarredService } from "./files-starred.js";
+import { createShareService } from "./files-share.js";
 import { createTasksService } from "./tasks.js";
 import { createUpdateService } from "./updates.js";
 import { createUserStore } from "./users.js";
@@ -98,6 +101,8 @@ function errorEnvelope(body, requestId) {
   if (typeof source.reason === "string") envelope.reason = source.reason;
   if (typeof source.detail === "string") envelope.detail = source.detail;
   if (typeof source.offset === "number") envelope.offset = source.offset;
+  if (typeof source.index === "number") envelope.index = source.index;
+  if (Array.isArray(source.results)) envelope.results = source.results;
   return { error: envelope };
 }
 
@@ -256,6 +261,21 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     logger: resolvedLogger,
     limits: resolvedConfig.limits,
   });
+  const bulk = createBulkService({ files, audit: resolvedAudit, logger: resolvedLogger });
+  const starred = createStarredService({
+    stateDir: resolvedConfig.stateDir,
+    storage,
+    grants,
+    appIdentity,
+    users,
+    audit: resolvedAudit,
+    logger: resolvedLogger,
+  });
+  // Share links are opt-in: the routes are only registered when the
+  // `shareLinks` config flag is explicitly enabled (defaults to false).
+  const shareLinks = resolvedConfig.shareLinks === true
+    ? createShareService({ storage, grants, appIdentity, users, audit: resolvedAudit, logger: resolvedLogger })
+    : null;
   const backups = createBackupService({
     stateDir: resolvedConfig.stateDir,
     storage,
@@ -336,6 +356,9 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     portability,
     importService,
     uploads,
+    bulk,
+    starred,
+    shareLinks,
   });
 
   const server = http.createServer(async (req, res) => {

@@ -48,6 +48,9 @@ export const DEFAULT_CONFIG = Object.freeze({
     idleTimeoutSeconds: 900,
     maxPerUser: 32,
   },
+  // Stage 10 / F4: share links are opt-in; the flag defaults to false so the
+  // share-link routes are not registered unless explicitly enabled.
+  shareLinks: false,
   limits: {
     maxRequestBytes: 1048576,
     maxResponseBytes: 8388608,
@@ -310,6 +313,10 @@ export function validateConfig(raw) {
     limits: { ...merged.limits },
     ports,
     registryAllowlist: allowlist,
+    // Stage 10 / F4: share links are opt-in; coerce to a boolean so the host
+    // service can test `resolvedConfig.shareLinks === true` and register the
+    // share-link routes only when explicitly enabled.
+    shareLinks: merged.shareLinks === true,
     // The Stage 6 sections are validated as objects here. Each track validates its
     // own keys when it builds its service, so a malformed key is reported by the
     // track rather than by this file.
