@@ -96,16 +96,6 @@ function parseRange(range) {
 /** The maximum number of operations a single bulk request may carry. */
 export const MAX_BULK_OPERATIONS = 64;
 
-/** Upload-session lifetime in milliseconds (15 minutes). */
-const UPLOAD_SESSION_TTL_MS = 15 * 60 * 1000;
-/** Chunk size advertised by the init endpoint. */
-const UPLOAD_CHUNK_SIZE = 1024 * 1024;
-/** Maximum total upload size in bytes. */
-const UPLOAD_MAX_SIZE = 100 * 1024 * 1024;
-
-/** In-memory upload sessions, keyed by upload id. */
-const uploadSessions = new Map();
-
 /** Starred paths per root, keyed by root id (Stage 10.10 starred items). */
 const starredState = new Map();
 
@@ -114,13 +104,6 @@ const shareLinks = new Map();
 
 /** Share-link lifetime in milliseconds (7 days by default). */
 const SHARE_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-
-/** Drop an upload session after its TTL so orphaned chunks do not accumulate forever. */
-function scheduleUploadCleanup(uploadId) {
-  setTimeout(() => {
-    uploadSessions.delete(uploadId);
-  }, UPLOAD_SESSION_TTL_MS).unref?.();
-}
 
 /** Path of the per-root starred-items metadata file (Stage 10.10 starred items). */
 function starredFilePath(rootPath) {
@@ -756,86 +739,6 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       return { ok: true, body: { root: link.rootId, path: link.relativePath } };
     },
 
-    /** Initialise a resumable chunked upload (Stage 10.2). */
-    async initUpload(session, headers, body) {
-      const rootId = typeof body?.root === "string" ? body.root : "";
-      const relativePath = typeof body?.path === "string" ? body.path : "";
-      const canonical = canonicalisePath(relativePath ?? "");
-      if (!canonical.ok) return json({ error: "invalid_input", reason: canonical.reason }, 400);
-      if (!canonical.relative) return json({ error: "invalid_input", reason: "invalid_path" }, 400);
-
-      const auth = authorise(session, headers, { rootId, relativePath: canonical.relative, action: "write" });
-      if (!auth.ok) return auth.response;
-
-      const uploadId = crypto.randomBytes(16).toString("hex");
-      const now = Date.now();
-      uploadSessions.set(uploadId, {
-        rootId,
-        relativePath: canonical.relative,
-        content: Buffer.alloc(0),
-        size: 0,
-        createdAt: now,
-        expiresAt: now + UPLOAD_SESSION_TTL_MS,
-      });
-      scheduleUploadCleanup(uploadId);
-      record(session.user, "storage.upload.init", `${rootId}/${canonical.relative}`, "allowed", "grant");
-      return { ok: true, body: { uploadId, chunkSize: UPLOAD_CHUNK_SIZE, expiresAt: new Date(now + UPLOAD_SESSION_TTL_MS).toISOString() } };
-    },
-
-    /** Append one chunk to a resumable upload (Stage 10.2). */
-    async appendChunk(session, headers, body) {
-      const uploadId = typeof body?.uploadId === "string" ? body.uploadId : "";
-      const offset = typeof body?.offset === "number" ? body.offset : -1;
-      const chunk = typeof body?.chunk === "string" ? body.chunk : null;
-      if (!uploadId) return json({ error: "invalid_input", reason: "invalid_upload_id" }, 400);
-      const sessionState = uploadSessions.get(uploadId);
-      if (!sessionState) return json({ error: "not_found", reason: "upload_not_found" }, 404);
-      if (Date.now() > sessionState.expiresAt) {
-        uploadSessions.delete(uploadId);
-        return json({ error: "gone", reason: "upload_expired" }, 410);
-      }
-      if (!chunk) return json({ error: "invalid_input", reason: "invalid_chunk" }, 400);
-      let decoded;
-      try {
-        decoded = Buffer.from(chunk, "base64");
-      } catch {
-        return json({ error: "invalid_input", reason: "invalid_chunk" }, 400);
-      }
-      if (decoded.length === 0) return json({ error: "invalid_input", reason: "empty_chunk" }, 400);
-      if (offset > sessionState.size) return json({ error: "invalid_input", reason: "invalid_offset" }, 400);
-      if (offset < sessionState.size) {
-        // Resume: discard anything written after the reported offset and rewrite from there.
-        sessionState.content = sessionState.content.subarray(0, offset);
-        sessionState.size = offset;
-      }
-      if (sessionState.size + decoded.length > UPLOAD_MAX_SIZE) {
-        return json({ error: "too_large", reason: "upload_too_large", detail: String(UPLOAD_MAX_SIZE) }, 413);
-      }
-      sessionState.content = Buffer.concat([sessionState.content, decoded]);
-      sessionState.size += decoded.length;
-      sessionState.expiresAt = Date.now() + UPLOAD_SESSION_TTL_MS;
-      record(session.user, "storage.upload.chunk", `${sessionState.rootId}/${sessionState.relativePath}`, "allowed", "grant");
-      return { ok: true, body: { received: decoded.length, offset: sessionState.size } };
-    },
-
-    /** Complete a resumable upload: atomically publish the accumulated content (Stage 10.2). */
-    async completeUpload(session, headers, body) {
-      const uploadId = typeof body?.uploadId === "string" ? body.uploadId : "";
-      if (!uploadId) return json({ error: "invalid_input", reason: "invalid_upload_id" }, 400);
-      const sessionState = uploadSessions.get(uploadId);
-      if (!sessionState) return json({ error: "not_found", reason: "upload_not_found" }, 404);
-      if (Date.now() > sessionState.expiresAt) {
-        uploadSessions.delete(uploadId);
-        return json({ error: "gone", reason: "upload_expired" }, 410);
-      }
-
-      const result = await storage.writeText(sessionState.rootId, sessionState.relativePath, sessionState.content.toString("utf8"), { createOnly: false });
-      if (!result.ok) return storageError(result.reason);
-      uploadSessions.delete(uploadId);
-      record(session.user, "storage.upload.complete", `${sessionState.rootId}/${sessionState.relativePath}`, "allowed", "grant");
-      return { ok: true, body: { root: result.root.id, path: result.path, size: result.size } };
-    },
-
     /** Storage usage and free space for a root (quota/free-space display). */
     async quota(session, headers, query) {
       const rootId = query.get("root") ?? "";
@@ -1011,27 +914,6 @@ export function fileRoutes(ctx) {
         if (!result.ok) return result.response;
         return json(result.body);
       },
-    },
-    {
-      method: "POST",
-      path: `${API_PREFIX}/files/upload/init`,
-      requiresSession: true,
-      permission: "storage.write",
-      handler: async ({ session, headers, body }) => files.initUpload(session, headers, body),
-    },
-    {
-      method: "POST",
-      path: `${API_PREFIX}/files/upload/chunk`,
-      requiresSession: true,
-      permission: "storage.write",
-      handler: async ({ session, headers, body }) => files.appendChunk(session, headers, body),
-    },
-    {
-      method: "POST",
-      path: `${API_PREFIX}/files/upload/complete`,
-      requiresSession: true,
-      permission: "storage.write",
-      handler: async ({ session, headers, body }) => files.completeUpload(session, headers, body),
     },
   ];
 }

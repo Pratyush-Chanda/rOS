@@ -424,17 +424,17 @@ describe("Stage 10: Files app host service endpoints", () => {
   });
 
   it("uploads a file in chunks and completes it", async () => {
+    const text = "resumable upload content";
     const init = await api("POST", "/files/upload/init", {
       cookie: userCookie,
       csrf: userCsrf,
-      body: { root: "home-alice", path: "chunked.txt" },
+      body: { root: "home-alice", path: "chunked.txt", totalSize: text.length },
     });
     assert.equal(init.status, 200);
     assert.ok(typeof init.body.uploadId === "string");
     assert.ok(init.body.uploadId.length > 0);
-    assert.equal(init.body.chunkSize, 1024 * 1024);
+    assert.equal(init.body.chunkSize, 4 * 1024 * 1024);
 
-    const text = "resumable upload content";
     const chunk1 = Buffer.from(text.slice(0, 10)).toString("base64");
     const chunk2 = Buffer.from(text.slice(10)).toString("base64");
 
@@ -474,7 +474,7 @@ describe("Stage 10: Files app host service endpoints", () => {
     const init = await api("POST", "/files/upload/init", {
       cookie: userCookie,
       csrf: userCsrf,
-      body: { root: "home-alice", path: "resumed.txt" },
+      body: { root: "home-alice", path: "resumed.txt", totalSize: 8 },
     });
     assert.equal(init.status, 200);
 
@@ -511,7 +511,7 @@ describe("Stage 10: Files app host service endpoints", () => {
     const init = await api("POST", "/files/upload/init", {
       cookie: userCookie,
       csrf: userCsrf,
-      body: { root: "home-alice", path: "twice.txt" },
+      body: { root: "home-alice", path: "twice.txt", totalSize: 4 },
     });
     assert.equal(init.status, 200);
 

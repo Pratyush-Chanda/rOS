@@ -52,6 +52,11 @@ export const DEFAULT_CONFIG = Object.freeze({
     maxRequestBytes: 1048576,
     maxResponseBytes: 8388608,
     ratePerMinute: 120,
+    // Stage 10 / F1: resumable chunked uploads.
+    uploadMaxBytes: 2 * 1024 * 1024 * 1024,
+    chunkMaxBytes: 4 * 1024 * 1024,
+    maxSessionsPerUser: 3,
+    sessionTtlMs: 24 * 60 * 60 * 1000,
   },
   // Stage 8.5: ports claimed by application instances are checked for mutual
   // collision so two instances can never publish the same inbound port. When a
@@ -254,6 +259,10 @@ export function validateConfig(raw) {
   requireInteger(merged.limits.maxRequestBytes, "limits.maxRequestBytes", { min: 1024, max: 64 * 1024 * 1024 });
   requireInteger(merged.limits.maxResponseBytes, "limits.maxResponseBytes", { min: 1024, max: 64 * 1024 * 1024 });
   requireInteger(merged.limits.ratePerMinute, "limits.ratePerMinute", { min: 1, max: 100000 });
+  requireInteger(merged.limits.uploadMaxBytes, "limits.uploadMaxBytes", { min: 1, max: Number.MAX_SAFE_INTEGER });
+  requireInteger(merged.limits.chunkMaxBytes, "limits.chunkMaxBytes", { min: 1, max: Number.MAX_SAFE_INTEGER });
+  requireInteger(merged.limits.maxSessionsPerUser, "limits.maxSessionsPerUser", { min: 1, max: 1000 });
+  requireInteger(merged.limits.sessionTtlMs, "limits.sessionTtlMs", { min: 1000, max: Number.MAX_SAFE_INTEGER });
 
   // Stage 8.5: the operator-imposed port range, if any.
   const ports = { range: null };

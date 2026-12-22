@@ -42,6 +42,7 @@ import { createImportService } from "./import.js";
 import { createContainerAdapter } from "./runtime-container.js";
 import { createStorage } from "./storage.js";
 import { createFilesService } from "./files.js";
+import { createUploadService } from "./files-upload.js";
 import { createTasksService } from "./tasks.js";
 import { createUpdateService } from "./updates.js";
 import { createUserStore } from "./users.js";
@@ -96,8 +97,15 @@ function errorEnvelope(body, requestId) {
   };
   if (typeof source.reason === "string") envelope.reason = source.reason;
   if (typeof source.detail === "string") envelope.detail = source.detail;
+  if (typeof source.offset === "number") envelope.offset = source.offset;
   return { error: envelope };
 }
+
+// If a client sends more than this, the connection is reset: the request is
+// clearly abusive and there is no point in reading any further. Bodies between
+// maxBytes and this cap are still read to completion so the client receives a
+// clean 413 response instead of a connection reset.
+const ABSOLUTE_MAX_BYTES = 64 * 1024 * 1024;
 
 /** Read a request body with a hard size limit. */
 function readBody(req, maxBytes) {
@@ -107,15 +115,16 @@ function readBody(req, maxBytes) {
     let tooLarge = false;
     req.on("data", (chunk) => {
       size += chunk.length;
+      if (size > ABSOLUTE_MAX_BYTES) {
+        req.destroy();
+        reject(Object.assign(new Error("Request body too large"), { code: "too_large" }));
+        return;
+      }
       if (size > maxBytes) {
         // Keep reading so the client can finish sending and receive the 413
         // response instead of a connection reset, but stop buffering the body.
         tooLarge = true;
         chunks.length = 0;
-        if (size > maxBytes * 8) {
-          req.destroy();
-          reject(Object.assign(new Error("Request body too large"), { code: "too_large" }));
-        }
         return;
       }
       chunks.push(chunk);
@@ -237,6 +246,16 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     audit: resolvedAudit,
     logger: resolvedLogger,
   });
+  const uploads = createUploadService({
+    storage,
+    grants,
+    appIdentity,
+    users,
+    stateDir: resolvedConfig.stateDir,
+    audit: resolvedAudit,
+    logger: resolvedLogger,
+    limits: resolvedConfig.limits,
+  });
   const backups = createBackupService({
     stateDir: resolvedConfig.stateDir,
     storage,
@@ -316,6 +335,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     updates,
     portability,
     importService,
+    uploads,
   });
 
   const server = http.createServer(async (req, res) => {

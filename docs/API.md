@@ -579,6 +579,64 @@ that names a local-only host name is refused with `host_not_public`. A refresh i
 refused the same way when the host resolves to a non-public address
 (`address_not_public`) or does not resolve (`host_unresolved`).
 
+### 6.7 Files (Stage 10)
+
+The file endpoints are implemented in `host/files.js` with resumable uploads in
+`host/files-upload.js`. Every file route needs both its route permission and an
+active grant covering the root, the path, and the action; the two share-link
+resolution routes are public and require no session.
+
+| Method | Path | Permission | Stage | Description |
+| --- | --- | --- | --- | --- |
+| GET | `/api/v1/files/roots` | `storage.list` | 10 | Storage roots visible to the caller |
+| GET | `/api/v1/files/entries` | `storage.list` | 10 | List a directory inside a granted root |
+| GET | `/api/v1/files/file` | `storage.read` | 10 | Read a file inside a granted root |
+| PUT | `/api/v1/files/file` | `storage.write` | 10 | Write a file inside a granted writable path |
+| DELETE | `/api/v1/files/file` | `storage.write` | 10 | Delete a file inside a granted writable path |
+| POST | `/api/v1/files/mkdir` | `storage.write` | 10 | Create a directory |
+| POST | `/api/v1/files/move` | `storage.write` | 10 | Move or rename an entry |
+| POST | `/api/v1/files/copy` | `storage.write` | 10 | Copy a file |
+| GET | `/api/v1/files/search` | `storage.list` | 10 | Search entries by name |
+| GET | `/api/v1/files/trash` | `storage.list` | 10 | List the trashed items of a root |
+| POST | `/api/v1/files/trash/{root}/{name}/restore` | `storage.write` | 10 | Restore a trashed item to its original location |
+| DELETE | `/api/v1/files/trash/{root}/{name}` | `storage.write` | 10 | Permanently remove a trashed item |
+| GET | `/api/v1/files/quota` | `storage.list` | 10 | Storage usage and free space for a root |
+| POST | `/api/v1/files/bulk` | `storage.write` | 10 | Run a batch of file operations |
+| GET | `/api/v1/files/starred` | `storage.list` | 10 | List the starred paths of a root |
+| POST | `/api/v1/files/star` | `storage.read` | 10 | Star a path |
+| DELETE | `/api/v1/files/star` | `storage.read` | 10 | Unstar a path |
+| POST | `/api/v1/files/share` | `storage.read` | 10 | Create a share link for a path |
+| GET | `/api/v1/files/share/{token}` | (public) | 10 | Resolve a share link to a path |
+| POST | `/api/v1/files/share/{token}/verify` | (public) | 10 | Verify a share-link password |
+| POST | `/api/v1/files/upload/init` | `storage.write` | 10 | Initialise a resumable chunked upload |
+| POST | `/api/v1/files/upload/chunk` | `storage.write` | 10 | Append one chunk to a resumable upload |
+| POST | `/api/v1/files/upload/complete` | `storage.write` | 10 | Complete and publish a resumable upload |
+| GET | `/api/v1/files/upload/{id}` | `storage.write` | 10 | Get an upload session's offset (resume after reload) |
+| DELETE | `/api/v1/files/upload/{id}` | `storage.write` | 10 | Cancel an upload session |
+
+`POST /api/v1/files/upload/init` takes `{"root", "path", "totalSize", "sha256?", "createOnly?"}` and answers
+`{"uploadId", "chunkSize", "expiresAt"}`. `totalSize` is required; `sha256`, when provided, is verified
+against the spool at completion and a mismatch refuses publication with nothing written to the root.
+
+`POST /api/v1/files/upload/chunk` takes `{"uploadId", "offset", "chunk"}` (chunk is base64) and answers
+`{"received", "offset"}`. A chunk whose `offset` does not equal the number of bytes already received is
+refused with `409` and reports the current `offset`; a retry of an already-received chunk is accepted
+idempotently; a chunk larger than 4 MiB decoded is refused with `413`.
+
+`POST /api/v1/files/upload/complete` takes `{"uploadId"}` and, once every byte has been received,
+atomically publishes the spool file into the destination root through `storage.writeFromFile` (temp
+file, fsync, rename, fsync directory), then answers `{"root", "path", "size"}`. The session is removed
+on completion, so a second `complete` for the same id answers `404`.
+
+`GET /api/v1/files/upload/{id}` answers `{"offset", "totalSize", "expiresAt"}` and never exposes the
+spool contents, so a client can resume after a reload using constant memory. `DELETE /api/v1/files/upload/{id}`
+cancels the session and removes its spool file.
+
+Uploads are spooled to `<stateDir>/uploads/`, outside every storage root, one `<id>.part` spool file and
+one `<id>.json` metadata file per session. Bytes are never converted to a string, so binary files are
+preserved bit-for-bit. Limits: at most 4 MiB per decoded chunk, at most 2 GiB total, at most 3 open
+sessions per user, and a session lifetime of 24 hours refreshed on activity.
+
 ## 7. Data conventions
 
 - JSON property names are `camelCase`.
