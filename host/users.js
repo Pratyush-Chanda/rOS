@@ -870,6 +870,24 @@ export function userRoutes(ctx) {
       },
     },
     {
+      // R4.4/R5.6: a signed-in user may read their own quota without users.manage.
+      // Placed before the {name} route so /users/me/quota matches literally first.
+      method: "GET",
+      path: `${API_PREFIX}/users/me/quota`,
+      requiresSession: true,
+      permission: "storage.read",
+      handler: async ({ session }) => {
+        const user = service.get(session.user);
+        if (!user) return failure("not_found");
+        const usage = await service.quotaUsage(session.user);
+        return json({
+          name: session.user,
+          quota: user.quota,
+          usage: usage.ok ? { storageBytes: usage.bytes } : null,
+        });
+      },
+    },
+    {
       method: "GET",
       path: `${API_PREFIX}/users/{name}/quota`,
       permission: "users.manage",

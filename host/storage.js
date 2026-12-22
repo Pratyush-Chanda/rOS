@@ -9,6 +9,7 @@
  * reading or writing a file.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -263,8 +264,11 @@ export function createStorage({ roots = [], logger = null } = {}) {
   /**
    * Write a file inside a writable root.
    *
-   * The final component is opened with O_NOFOLLOW so that a symlink placed at the
-   * target path cannot be written through.
+   * The write is atomic: the content is first written to a temporary file in the same
+   * directory and fsynced, then the temporary file is renamed over (or hard-linked to)
+   * the target. A crash between the temp write and the rename leaves only an orphaned
+   * temp file, never a half-written target. The final component is opened with
+   * O_NOFOLLOW so that a symlink placed at the target path cannot be written through.
    */
   async function writeText(rootId, input, content, { createOnly = false } = {}) {
     const root = byId.get(rootId);
@@ -278,25 +282,69 @@ export function createStorage({ roots = [], logger = null } = {}) {
     const rootReal = await realRoot(root);
     if (rootReal === null) return { ok: false, reason: "root_unavailable" };
 
-    let flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW;
-    if (createOnly) flags |= fs.constants.O_EXCL;
-    else flags |= fs.constants.O_TRUNC;
+    const target = resolved.absolute;
+    const directory = path.dirname(target);
+    const temp = path.join(
+      directory,
+      `.${path.basename(target)}.tmp.${process.pid}.${crypto.randomBytes(8).toString("hex")}`,
+    );
 
-    const opened = await openInside(rootReal, resolved.absolute, flags);
-    if (!opened.ok) {
-      if (opened.reason === "open_failed") return { ok: false, reason: "write_failed" };
-      return opened;
-    }
-    const { handle } = opened;
+    // Write to a temporary file in the same directory and fsync it. The temp file is
+    // never followed as a symlink, so a link placed at the temp name cannot redirect
+    // the write.
+    let handle;
     try {
-      await handle.writeFile(String(content ?? ""), "utf8");
-      const stats = await handle.stat();
-      return { ok: true, root: resolved.root, path: resolved.relative, size: stats.size };
+      handle = await fs.open(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW);
     } catch {
       return { ok: false, reason: "write_failed" };
-    } finally {
-      await handle.close();
     }
+    try {
+      await handle.writeFile(String(content ?? ""), "utf8");
+      await handle.sync(true);
+    } catch {
+      await handle.close().catch(() => {});
+      await fs.unlink(temp).catch(() => {});
+      return { ok: false, reason: "write_failed" };
+    }
+    await handle.close();
+
+    try {
+      if (createOnly) {
+        // link() fails atomically with EEXIST when the target already exists, so the
+        // create-if-absent check and the publication happen in one step. The temp file
+        // is then unlinked, leaving the target as the sole name for the content.
+        try {
+          await fs.link(temp, target);
+        } catch (error) {
+          await fs.unlink(temp).catch(() => {});
+          if (error.code === "EEXIST") return { ok: false, reason: "already_exists" };
+          return { ok: false, reason: "write_failed" };
+        }
+        await fs.unlink(temp).catch(() => {});
+      } else {
+        // rename() atomically replaces the target when it already exists.
+        await fs.rename(temp, target);
+        // Fsync the directory so the rename is durable.
+        const dirHandle = await fs.open(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+        try {
+          await dirHandle.sync();
+        } catch {
+          // Best effort: the rename itself is already atomic.
+        }
+        await dirHandle.close().catch(() => {});
+      }
+    } catch {
+      await fs.unlink(temp).catch(() => {});
+      return { ok: false, reason: "write_failed" };
+    }
+
+    const stats = await fs.lstat(target).catch(() => null);
+    return {
+      ok: true,
+      root: resolved.root,
+      path: resolved.relative,
+      size: stats ? stats.size : Buffer.byteLength(String(content ?? ""), "utf8"),
+    };
   }
 
   /**

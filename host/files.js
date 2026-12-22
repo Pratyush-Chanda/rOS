@@ -60,6 +60,26 @@ function parseRange(range) {
   return { start: Number.parseInt(match[1], 10), end: Number.parseInt(match[2], 10) };
 }
 
+/** The maximum number of operations a single bulk request may carry. */
+export const MAX_BULK_OPERATIONS = 64;
+
+/** Upload-session lifetime in milliseconds (15 minutes). */
+const UPLOAD_SESSION_TTL_MS = 15 * 60 * 1000;
+/** Chunk size advertised by the init endpoint. */
+const UPLOAD_CHUNK_SIZE = 1024 * 1024;
+/** Maximum total upload size in bytes. */
+const UPLOAD_MAX_SIZE = 100 * 1024 * 1024;
+
+/** In-memory upload sessions, keyed by upload id. */
+const uploadSessions = new Map();
+
+/** Drop an upload session after its TTL so orphaned chunks do not accumulate forever. */
+function scheduleUploadCleanup(uploadId) {
+  setTimeout(() => {
+    uploadSessions.delete(uploadId);
+  }, UPLOAD_SESSION_TTL_MS).unref?.();
+}
+
 /** A name safe to use as a trash directory entry: base name only, no separators. */
 function safeTrashName(originalName) {
   const base = String(originalName ?? "file").replace(/\//g, "_").replace(/\0/g, "");
@@ -457,6 +477,161 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       return { ok: true, body: { root: rootId, trashedName: trashName, removed: true } };
     },
 
+    /**
+     * Run a batch of file operations in order (Stage 10.5 bulk operations).
+     *
+     * Each operation is authorised and executed individually through the same
+     * code paths as the single-entry endpoints, so a batch can never do more
+     * than its entries could have done one at a time. Processing stops at the
+     * first failure: the operations before it have taken effect and are
+     * reported, together with the index and reason of the failure. The batch
+     * is not transactional — there is no rollback of completed operations —
+     * and the response says so through `completed`.
+     */
+    async bulk(session, headers, body) {
+      const operations = Array.isArray(body?.operations) ? body.operations : [];
+      if (operations.length === 0) return json({ error: "invalid_input", reason: "empty_batch" }, 400);
+      if (operations.length > MAX_BULK_OPERATIONS) {
+        return json({ error: "invalid_input", reason: "too_many_operations", detail: String(MAX_BULK_OPERATIONS) }, 400);
+      }
+
+      const results = [];
+      const complete = (outcome) => {
+        if (outcome?.ok === true) {
+          results.push({ ok: true, status: outcome.status ?? 200, ...(outcome.body ?? {}) });
+          return true;
+        }
+        results.push({
+          ok: false,
+          status: outcome?.status ?? 400,
+          error: outcome?.body?.error ?? "invalid_input",
+          reason: outcome?.body?.reason ?? null,
+        });
+        return false;
+      };
+
+      for (let index = 0; index < operations.length; index += 1) {
+        const operation = operations[index];
+        const kind = typeof operation?.op === "string" ? operation.op : "";
+        let outcome;
+        if (kind === "write") {
+          outcome = await this.write(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
+            { content: typeof operation.content === "string" ? operation.content : null, createOnly: operation.createOnly === true },
+          );
+        } else if (kind === "remove") {
+          outcome = await this.remove(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
+          );
+        } else if (kind === "mkdir") {
+          outcome = await this.makeDirectory(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "" }),
+            { path: operation.path },
+          );
+        } else if (kind === "copy") {
+          outcome = await this.copy(session, headers, operation);
+        } else if (kind === "move") {
+          outcome = await this.move(session, headers, operation);
+        } else {
+          outcome = json({ error: "invalid_input", reason: "unknown_operation", detail: kind }, 400);
+        }
+
+        if (!complete(outcome)) {
+          return json({ error: "bulk_failed", reason: outcome?.body?.reason ?? "unknown_operation", index, results }, 400);
+          break;
+        }
+      }
+
+      record(session.user, "storage.bulk", `operations:${operations.length}`, "allowed", "grant");
+      return { ok: true, body: { results, completed: results.length, requested: operations.length } };
+    },
+
+    /** Initialise a resumable chunked upload (Stage 10.2). */
+    async initUpload(session, headers, body) {
+      const rootId = typeof body?.root === "string" ? body.root : "";
+      const relativePath = typeof body?.path === "string" ? body.path : "";
+      const canonical = canonicalisePath(relativePath ?? "");
+      if (!canonical.ok) return json({ error: "invalid_input", reason: canonical.reason }, 400);
+      if (!canonical.relative) return json({ error: "invalid_input", reason: "invalid_path" }, 400);
+
+      const auth = authorise(session, headers, { rootId, relativePath: canonical.relative, action: "write" });
+      if (!auth.ok) return auth.response;
+
+      const uploadId = crypto.randomBytes(16).toString("hex");
+      const now = Date.now();
+      uploadSessions.set(uploadId, {
+        rootId,
+        relativePath: canonical.relative,
+        content: Buffer.alloc(0),
+        size: 0,
+        createdAt: now,
+        expiresAt: now + UPLOAD_SESSION_TTL_MS,
+      });
+      scheduleUploadCleanup(uploadId);
+      record(session.user, "storage.upload.init", `${rootId}/${canonical.relative}`, "allowed", "grant");
+      return { ok: true, body: { uploadId, chunkSize: UPLOAD_CHUNK_SIZE, expiresAt: new Date(now + UPLOAD_SESSION_TTL_MS).toISOString() } };
+    },
+
+    /** Append one chunk to a resumable upload (Stage 10.2). */
+    async appendChunk(session, headers, body) {
+      const uploadId = typeof body?.uploadId === "string" ? body.uploadId : "";
+      const offset = typeof body?.offset === "number" ? body.offset : -1;
+      const chunk = typeof body?.chunk === "string" ? body.chunk : null;
+      if (!uploadId) return json({ error: "invalid_input", reason: "invalid_upload_id" }, 400);
+      const sessionState = uploadSessions.get(uploadId);
+      if (!sessionState) return json({ error: "not_found", reason: "upload_not_found" }, 404);
+      if (Date.now() > sessionState.expiresAt) {
+        uploadSessions.delete(uploadId);
+        return json({ error: "gone", reason: "upload_expired" }, 410);
+      }
+      if (!chunk) return json({ error: "invalid_input", reason: "invalid_chunk" }, 400);
+      let decoded;
+      try {
+        decoded = Buffer.from(chunk, "base64");
+      } catch {
+        return json({ error: "invalid_input", reason: "invalid_chunk" }, 400);
+      }
+      if (decoded.length === 0) return json({ error: "invalid_input", reason: "empty_chunk" }, 400);
+      if (offset > sessionState.size) return json({ error: "invalid_input", reason: "invalid_offset" }, 400);
+      if (offset < sessionState.size) {
+        // Resume: discard anything written after the reported offset and rewrite from there.
+        sessionState.content = sessionState.content.subarray(0, offset);
+        sessionState.size = offset;
+      }
+      if (sessionState.size + decoded.length > UPLOAD_MAX_SIZE) {
+        return json({ error: "too_large", reason: "upload_too_large", detail: String(UPLOAD_MAX_SIZE) }, 413);
+      }
+      sessionState.content = Buffer.concat([sessionState.content, decoded]);
+      sessionState.size += decoded.length;
+      sessionState.expiresAt = Date.now() + UPLOAD_SESSION_TTL_MS;
+      record(session.user, "storage.upload.chunk", `${sessionState.rootId}/${sessionState.relativePath}`, "allowed", "grant");
+      return { ok: true, body: { received: decoded.length, offset: sessionState.size } };
+    },
+
+    /** Complete a resumable upload: atomically publish the accumulated content (Stage 10.2). */
+    async completeUpload(session, headers, body) {
+      const uploadId = typeof body?.uploadId === "string" ? body.uploadId : "";
+      if (!uploadId) return json({ error: "invalid_input", reason: "invalid_upload_id" }, 400);
+      const sessionState = uploadSessions.get(uploadId);
+      if (!sessionState) return json({ error: "not_found", reason: "upload_not_found" }, 404);
+      if (Date.now() > sessionState.expiresAt) {
+        uploadSessions.delete(uploadId);
+        return json({ error: "gone", reason: "upload_expired" }, 410);
+      }
+
+      const result = await storage.writeText(sessionState.rootId, sessionState.relativePath, sessionState.content.toString("utf8"), { createOnly: false });
+      if (!result.ok) return storageError(result.reason);
+      uploadSessions.delete(uploadId);
+      record(session.user, "storage.upload.complete", `${sessionState.rootId}/${sessionState.relativePath}`, "allowed", "grant");
+      return { ok: true, body: { root: result.root.id, path: result.path, size: result.size } };
+    },
+
     /** Storage usage and free space for a root (quota/free-space display). */
     async quota(session, headers, query) {
       const rootId = query.get("root") ?? "";
@@ -581,6 +756,33 @@ export function fileRoutes(ctx) {
       path: `${API_PREFIX}/files/quota`,
       permission: "storage.list",
       handler: async ({ session, headers, query }) => files.quota(session, headers, query),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/bulk`,
+      permission: "storage.write",
+      handler: async ({ session, headers, body }) => files.bulk(session, headers, body),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/upload/init`,
+      requiresSession: true,
+      permission: "storage.write",
+      handler: async ({ session, headers, body }) => files.initUpload(session, headers, body),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/upload/chunk`,
+      requiresSession: true,
+      permission: "storage.write",
+      handler: async ({ session, headers, body }) => files.appendChunk(session, headers, body),
+    },
+    {
+      method: "POST",
+      path: `${API_PREFIX}/files/upload/complete`,
+      requiresSession: true,
+      permission: "storage.write",
+      handler: async ({ session, headers, body }) => files.completeUpload(session, headers, body),
     },
   ];
 }

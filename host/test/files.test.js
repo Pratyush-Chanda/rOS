@@ -364,4 +364,174 @@ describe("Stage 10: Files app host service endpoints", () => {
     });
     assert.equal(res.status, 403);
   });
+
+  it("replaces an existing file through the atomic write path", async () => {
+    const first = await api("PUT", "/files/file?root=home-alice&path=atomic.txt", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { content: "first write", createOnly: false },
+    });
+    assert.equal(first.status, 200);
+
+    const replaced = await api("PUT", "/files/file?root=home-alice&path=atomic.txt", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { content: "replaced content here", createOnly: false },
+    });
+    assert.equal(replaced.status, 200);
+
+    const read = await api("GET", "/files/file?root=home-alice&path=atomic.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(read.status, 200);
+    assert.equal(read.body.content, "replaced content here");
+  });
+
+  it("runs a batch of operations and stops at the first failure", async () => {
+    const batch = await api("POST", "/files/bulk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: {
+        operations: [
+          { op: "write", root: "home-alice", path: "bulk-a.txt", content: "alpha" },
+          { op: "write", root: "home-alice", path: "bulk-b.txt", content: "beta" },
+          { op: "remove", root: "home-alice", path: "bulk-a.txt" },
+          { op: "bogus", root: "home-alice", path: "bulk-c.txt" },
+        ],
+      },
+    });
+    assert.equal(batch.status, 400);
+    assert.equal(batch.body.error.reason, "unknown_operation");
+
+    // First two writes took effect; the removal took effect; nothing after the failure.
+    const gone = await api("GET", "/files/file?root=home-alice&path=bulk-a.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(gone.status, 404);
+    const kept = await api("GET", "/files/file?root=home-alice&path=bulk-b.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(kept.status, 200);
+    assert.equal(kept.body.content, "beta");
+  });
+
+  it("reports the signed-in user's own quota", async () => {
+    const res = await api("GET", "/users/me/quota", { cookie: userCookie });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.name, "alice");
+    assert.equal(res.body.quota.storageBytes, null);
+    assert.ok(typeof res.body.usage.storageBytes === "number");
+  });
+
+  it("uploads a file in chunks and completes it", async () => {
+    const init = await api("POST", "/files/upload/init", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "chunked.txt" },
+    });
+    assert.equal(init.status, 200);
+    assert.ok(typeof init.body.uploadId === "string");
+    assert.ok(init.body.uploadId.length > 0);
+    assert.equal(init.body.chunkSize, 1024 * 1024);
+
+    const text = "resumable upload content";
+    const chunk1 = Buffer.from(text.slice(0, 10)).toString("base64");
+    const chunk2 = Buffer.from(text.slice(10)).toString("base64");
+
+    const c1 = await api("POST", "/files/upload/chunk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId, offset: 0, chunk: chunk1 },
+    });
+    assert.equal(c1.status, 200);
+    assert.equal(c1.body.received, 10);
+    assert.equal(c1.body.offset, 10);
+
+    const c2 = await api("POST", "/files/upload/chunk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId, offset: 10, chunk: chunk2 },
+    });
+    assert.equal(c2.status, 200);
+    assert.equal(c2.body.offset, text.length);
+
+    const complete = await api("POST", "/files/upload/complete", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId },
+    });
+    assert.equal(complete.status, 200);
+    assert.equal(complete.body.size, text.length);
+
+    const read = await api("GET", "/files/file?root=home-alice&path=chunked.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(read.status, 200);
+    assert.equal(read.body.content, text);
+  });
+
+  it("resumes a chunked upload from an earlier offset", async () => {
+    const init = await api("POST", "/files/upload/init", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "resumed.txt" },
+    });
+    assert.equal(init.status, 200);
+
+    await api("POST", "/files/upload/chunk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId, offset: 0, chunk: Buffer.from("prefix-").toString("base64") },
+    });
+
+    // Rewind to offset 2 and overwrite from there.
+    const rewind = await api("POST", "/files/upload/chunk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId, offset: 2, chunk: Buffer.from("fixed-").toString("base64") },
+    });
+    assert.equal(rewind.status, 200);
+    assert.equal(rewind.body.offset, 8);
+
+    const complete = await api("POST", "/files/upload/complete", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId },
+    });
+    assert.equal(complete.status, 200);
+
+    const read = await api("GET", "/files/file?root=home-alice&path=resumed.txt", {
+      cookie: userCookie,
+    });
+    assert.equal(read.status, 200);
+    assert.equal(read.body.content, "prfixed-");
+  });
+
+  it("refuses a completed upload's upload id on a second complete", async () => {
+    const init = await api("POST", "/files/upload/init", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { root: "home-alice", path: "twice.txt" },
+    });
+    assert.equal(init.status, 200);
+
+    await api("POST", "/files/upload/chunk", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId, offset: 0, chunk: Buffer.from("once").toString("base64") },
+    });
+    const first = await api("POST", "/files/upload/complete", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId },
+    });
+    assert.equal(first.status, 200);
+
+    const second = await api("POST", "/files/upload/complete", {
+      cookie: userCookie,
+      csrf: userCsrf,
+      body: { uploadId: init.body.uploadId },
+    });
+    assert.equal(second.status, 404);
+  });
 });
