@@ -274,7 +274,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
   // Share links are opt-in: the routes are only registered when the
   // `shareLinks` config flag is explicitly enabled (defaults to false).
   const shareLinks = resolvedConfig.shareLinks === true
-    ? createShareService({ storage, grants, appIdentity, users, audit: resolvedAudit, logger: resolvedLogger })
+    ? createShareService({ stateDir: resolvedConfig.stateDir, storage, grants, appIdentity, users, audit: resolvedAudit, logger: resolvedLogger })
     : null;
   const backups = createBackupService({
     stateDir: resolvedConfig.stateDir,
@@ -291,6 +291,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     apps,
     backups,
     repository,
+    storage,
     roots: resolvedConfig.storageRoots,
     logger: resolvedLogger,
   });
