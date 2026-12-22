@@ -153,3 +153,10 @@ Decisions deserving human review: none new.
 - /DATA/AppData/$AppID (218 apps) maps to @app-data; /DATA/<other> (116 apps) maps to @home per R3.4; named volumes are unused in store data (0).
 - These conservative refusals mean a significant share of store apps will be `blocked` in the analyser badge — that is expected and is precisely what R3.11's acceptance run (6-8 working + >= 2 blocked) is designed to demonstrate.
 
+### 2026-12-22 | Podman/Docker availability | both engines are installed
+
+- Question: docs/FINAL_REPORT.md (line ~162) said "the Podman package itself is not installed on the host"; docs/DECISIONS.md (2026-12-20) said a rootless Podman 6.1.4 live test passed. One is wrong.
+- Check: `podman --version` -> podman version 6.1.4; `docker --version` -> Docker version 29.10.2. Both are installed.
+- `ROS_LIVE_CONTAINER=1 node --test host/test/container-live.test.js` -> 11 checks, 0 failures, 3 suites: shared instance access (cara starts shared container, dan refused, alice disables cara stops it), live container lifecycle (install, approve, start, stop, update to busybox by digest, roll back to alpine, remove), disabling user stops container.
+- Truth: rootless Podman 6.1.4 IS installed and the live container acceptance test passes against it. Docker 29.10.2 is also installed. The FINAL_REPORT.md claim that Podman is not installed was erroneous and is superseded by this entry. The live container test (gated by `ROS_LIVE_CONTAINER=1`) is real and green.
+

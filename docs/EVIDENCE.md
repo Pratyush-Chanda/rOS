@@ -64,3 +64,25 @@ Real output:
 Regression re-run: `node --test host/test/*.test.js` — 720 checks, 0 failures, 114 suites (glob form required). No regressions in `service.test.js`, `apps.test.js`, or any other host suite.
 
 Result: 20 pass, 0 fail; full suite 720 pass, 0 fail, 114 suites. All R3.9 tests pass; no regressions.
+
+### S2 — Full suite after SPEC saved (baseline for Phase F)
+
+Item: S2 (run the full host suite to get the real current check count before fixing Stage 10 defects).
+
+Command: `node --test host/test/*.test.js` (glob form required on this Node version).
+
+Real output (last lines):
+
+```
+  ✔ compose YAML hardening (90.165857ms)
+ℹ tests 742
+ℹ suites 115
+ℹ pass 742
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 32084.347209
+```
+
+Result: 742 pass, 0 fail, 115 suites. This is the pre-Phase-F baseline.

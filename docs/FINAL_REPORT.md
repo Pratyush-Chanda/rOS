@@ -1,3 +1,5 @@
+DRAFT - not final; rewritten in Phase Z.
+
 # rOS Final Report
 
 End-of-work summary for the autonomous development session. Work resumed at R3.10

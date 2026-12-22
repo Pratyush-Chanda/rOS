@@ -87,7 +87,7 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [x] R3.8 x-casaos display metadata — 1b18689 (host/test/compose-corpus.test.js: display metadata extraction, hostile-icon drop, architecture refusal)
 - [x] R3.9 Import API — host/import.js, host/api.js, host/server.js, host/apps.js (host/test/import.test.js: 20 pass, 0 fail; full suite 720 pass, 0 fail, 114 suites)
 - [x] R3.10 Store repositories — `casaos-store` source kind in `host/repository.js`, store preview in `host/import.js`; `host/test/repository.test.js` 56 checks; full suite 730 pass, 0 fail.
-- [ ] R3.11 Live acceptance run — BLOCKED: `ROS_LIVE_ACCEPTANCE` not set; live acceptance against a real GitHub repository and a rootless engine cannot run without it.
+- [ ] R3.11 Live acceptance run — NOT blocked; scheduled as L1 (live acceptance against a real GitHub repository and a rootless engine; run with `ROS_LIVE_ACCEPTANCE=1`).
 - [x] R3.12 Re-tick the originals honestly — 9.9 done (R3.10), 9.10 blocked (R3.11), Stage 9 security self-review recorded in `docs/DECISIONS.md`.
 - [ ] R4.1 Import tab: preview/commit
 - [ ] R4.2 Store tab
@@ -123,3 +123,44 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 ## After Stage 10
 - [ ] Write docs/FINAL_REPORT.md (per stage: what was built by file, tests added/results, what is NOT verified, BLOCKED items, every decision deserving human review)
 - [ ] STOP (no features beyond this prompt)
+
+## Round three (Phase S-F-L-D-B-U-Z, unticked until DONE per item)
+- [ ] S1 Save PART A and PART B to docs/SPEC.md. Commit. Push.
+- [ ] S2 Run the full suite and record the real result in EVIDENCE.md.
+- [ ] S3 In PROGRESS.md: untick R3.11; add Round three section; for ab26167/fdf9668 tick nothing yet.
+- [ ] S4 In docs/FINAL_REPORT.md add DRAFT line; resolve Podman contradiction in DECISIONS.md.
+- [ ] F1 Binary-safe, disk-spooled, resumable uploads (host/files-upload.js; storage.writeFromFile)
+- [ ] F2 Bulk operations that continue (host/files-bulk.js; per-item results, no break)
+- [ ] F3 Starred items in rosd state (<stateDir>/user-state/<userId>/starred.json)
+- [ ] F4 Share links rewritten (host/files-share.js; shareLinks flag default false)
+- [ ] F5 Split big modules (files.js, compose-import.js) with no behaviour change
+- [ ] F6 Re-verify atomic writes (temp file, fsync, rename, fsync directory)
+- [ ] F7 Trash retention task (trashRetentionDays default 30; host/tasks.js purge)
+- [ ] F8 Phase F security self-review recorded in DECISIONS.md; re-tick Stage 10 items
+- [ ] L1 Create host/test/casaos-live.test.js; run with ROS_LIVE_ACCEPTANCE=1; write docs/ACCEPTANCE.md
+- [ ] D1 Import tab uses preview/commit (hostclient.js previewImport/commitImport)
+- [ ] D2 Store tab: list entries, badge chips, search, category filter, Import button
+- [ ] D3 Approval screen: outbound network text exactly as specified
+- [ ] D4 Quota for non-admins: GET /api/v1/users/me/quota with tests
+- [ ] D5 Existing My apps/Shared with me/share/transfer/rollback/port-open kept working
+- [ ] D6 Launcher and dock: friendly names/icons, remove test app, no-host message, SVG controls
+- [ ] D7 Browser harness checks in tests/run.html; run in Chromium/Firefox/WebKit
+- [ ] D8 Stage 8 completion: security self-review and tag per A5
+- [ ] D9 Stage 9 completion: security self-review and tag per A5
+- [ ] B1 Internal sharing (10.14): share with another user, Shared with me listing, revocation
+- [ ] B2 WebDAV (10.16; webdav flag default false; host/webdav.js; app passwords)
+- [ ] B3 Per-user backup and restore (10.17): user-scoped routes, restore never overwrites
+- [ ] B4 Live symlink test (10.18; ROS_LIVE_SYMLINKS=1; real container symlink-swap race)
+- [ ] B5 Previews and thumbnails (10.13): safe headers, client-side thumbnails via canvas
+- [ ] B6 Review Files routes for consistent audit events and permission names; update docs/API.md
+- [ ] B7 Stage 10 security self-review recorded in DECISIONS.md (A5 checklist)
+- [ ] B8 Update PLAN.md implementation record for Stage 10 backend
+- [ ] U1 Broker-backed Files app (lib/desktop/files.js): My files, Shared with me, Trash, Starred, Diskette
+- [ ] U2 Features: breadcrumb, typed path, upload/resume, download, multi-select, search, star, trash, quota bar, share dialog
+- [ ] U3 Previews: browser-native elements, sandboxed iframe PDF, canvas thumbnails, no inline HTML
+- [ ] U4 Touch, keyboard navigation, no raw ids, textContent only
+- [ ] U5 Browser harness checks for every new window; stubbed host and real host; no-host mode
+- [ ] U6 Stage 10 completion tag per A5 (10.1-10.18, B1-B8, U1-U5)
+- [ ] Z1 Rewrite docs/FINAL_REPORT.md honestly from scratch
+- [ ] Z2 Make PROGRESS.md, STATUS.md, PLAN.md, API.md, HOST_SERVICE.md agree; run A3 self-checks
+- [ ] Z3 Commit, push main, push tags, git fetch && git status -sb in sync; STOP
