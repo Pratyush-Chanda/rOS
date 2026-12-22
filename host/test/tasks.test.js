@@ -170,7 +170,7 @@ describe("tasks — creating a task", () => {
   });
 
   it("knows the whole action vocabulary", () => {
-    assert.deepEqual([...TASK_ACTIONS], ["health-check", "backup", "repository-refresh", "app-health"]);
+    assert.deepEqual([...TASK_ACTIONS], ["health-check", "backup", "repository-refresh", "app-health", "trash-retention"]);
   });
 });
 
@@ -255,6 +255,295 @@ describe("tasks — running a task", () => {
     service.setEnabled("a", false, { owner: "alice" });
     const result = await service.runDue();
     assert.equal(result.ran, 0);
+  });
+
+  it("runs the trash-retention action with a mock storage service", async () => {
+    const storage = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            { name: "old.txt", type: "file", mtimeMs: Date.now() - 40 * 24 * 60 * 60 * 1000 },
+            { name: "new.txt", type: "file", mtimeMs: Date.now() - 5 * 24 * 60 * 60 * 1000 },
+            { name: "subdir", type: "directory", mtimeMs: Date.now() - 2 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: relPath === ".trash/old.txt" };
+      },
+    };
+    const service = makeService({ storage });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30", // 30 days retention
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "ok");
+    assert.ok(result.detail.includes("removed 1 expired trash item"));
+  });
+
+  it("trash-retention uses the injected clock for deterministic tests", async () => {
+    // Test 1: At time T, a 40-day-old file is expired (30-day retention), a 5-day-old file is not
+    const timeT = 1_700_000_000_000;
+    const storage1 = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            { name: "old.txt", type: "file", mtimeMs: timeT - 40 * 24 * 60 * 60 * 1000 },
+            { name: "new.txt", type: "file", mtimeMs: timeT - 5 * 24 * 60 * 60 * 1000 },
+            { name: "subdir", type: "directory", mtimeMs: timeT - 2 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: relPath === ".trash/old.txt" };
+      },
+    };
+    const service1 = makeService({ storage: storage1, now: () => timeT });
+    service1.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result1 = await service1.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result1.ok, true);
+    assert.equal(result1.outcome, "ok");
+    assert.ok(result1.detail.includes("removed 1 expired trash item(s)"));
+
+    // Test 2: At time T+10days, the same 5-day-old file is now 15 days old, still not expired
+    const timeTplus10 = timeT + 10 * 24 * 60 * 60 * 1000;
+    const storage2 = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            // old.txt was already removed, so only new.txt remains (15 days old at T+10)
+            { name: "new.txt", type: "file", mtimeMs: timeT - 5 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: false }; // Nothing should be removed
+      },
+    };
+    const service2 = makeService({ storage: storage2, now: () => timeTplus10 });
+    service2.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result2 = await service2.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result2.ok, true);
+    assert.equal(result2.outcome, "ok");
+    assert.ok(result2.detail.includes("removed 0 expired trash item(s)"));
+
+    // Test 3: At time T+35days, the same file is now 40 days old, should be expired
+    const timeTplus35 = timeT + 35 * 24 * 60 * 60 * 1000;
+    const storage3 = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            // new.txt is now 40 days old (mtimeMs = T-5days, now = T+35days, age = 40days)
+            { name: "new.txt", type: "file", mtimeMs: timeT - 5 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: relPath === ".trash/new.txt" };
+      },
+    };
+    const service3 = makeService({ storage: storage3, now: () => timeTplus35 });
+    service3.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result3 = await service3.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result3.ok, true);
+    assert.equal(result3.outcome, "ok");
+    assert.ok(result3.detail.includes("removed 1 expired trash item(s)"));
+  });
+
+  it("trash-retention defaults to 30 days when no target is given", async () => {
+    const now = 1_700_000_000_000;
+    const storage = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            // 31 days old - should be removed with default 30-day retention
+            { name: "old.txt", type: "file", mtimeMs: now - 31 * 24 * 60 * 60 * 1000 },
+            // 29 days old - should be kept
+            { name: "new.txt", type: "file", mtimeMs: now - 29 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: relPath === ".trash/old.txt" };
+      },
+    };
+    const service = makeService({ storage, now: () => now });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      // No target specified - should default to 30
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "ok");
+    assert.ok(result.detail.includes("removed 1 expired trash item"));
+  });
+
+  it("trash-retention ignores directories in trash", async () => {
+    const now = 1_700_000_000_000;
+    const storage = {
+      root: (id) => id === "root1" ? { id: "root1", path: "/tmp/test-root" } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/test-root" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        return {
+          ok: true,
+          entries: [
+            { name: "old-file.txt", type: "file", mtimeMs: now - 40 * 24 * 60 * 60 * 1000 },
+            { name: "old-dir", type: "directory", mtimeMs: now - 40 * 24 * 60 * 60 * 1000 },
+            { name: "new-file.txt", type: "file", mtimeMs: now - 5 * 24 * 60 * 60 * 1000 },
+          ],
+        };
+      },
+      remove: async (rootId, relPath) => {
+        return { ok: relPath === ".trash/old-file.txt" };
+      },
+    };
+    const service = makeService({ storage, now: () => now });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "ok");
+    // Only the old file should be removed, not the directory
+    assert.ok(result.detail.includes("removed 1 expired trash item"));
+  });
+
+  it("trash-retention handles multiple roots", async () => {
+    const now = 1_700_000_000_000;
+    let removedFromRoot1 = 0;
+    let removedFromRoot2 = 0;
+    const storage = {
+      root: (id) => (id === "root1" || id === "root2") ? { id, path: `/tmp/${id}` } : null,
+      listRoots: () => [{ id: "root1", path: "/tmp/root1" }, { id: "root2", path: "/tmp/root2" }],
+      list: async (rootId, path) => {
+        if (path !== ".trash") return { ok: false };
+        if (rootId === "root1") {
+          return {
+            ok: true,
+            entries: [
+              { name: "old1.txt", type: "file", mtimeMs: now - 40 * 24 * 60 * 60 * 1000 },
+              { name: "new1.txt", type: "file", mtimeMs: now - 5 * 24 * 60 * 60 * 1000 },
+            ],
+          };
+        }
+        if (rootId === "root2") {
+          return {
+            ok: true,
+            entries: [
+              { name: "old2.txt", type: "file", mtimeMs: now - 40 * 24 * 60 * 60 * 1000 },
+              { name: "new2.txt", type: "file", mtimeMs: now - 5 * 24 * 60 * 60 * 1000 },
+            ],
+          };
+        }
+        return { ok: false };
+      },
+      remove: async (rootId, relPath) => {
+        if (rootId === "root1" && relPath === ".trash/old1.txt") {
+          removedFromRoot1 += 1;
+          return { ok: true };
+        }
+        if (rootId === "root2" && relPath === ".trash/old2.txt") {
+          removedFromRoot2 += 1;
+          return { ok: true };
+        }
+        return { ok: false };
+      },
+    };
+    const service = makeService({ storage, now: () => now });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "ok");
+    assert.equal(removedFromRoot1, 1);
+    assert.equal(removedFromRoot2, 1);
+    assert.ok(result.detail.includes("removed 2 expired trash item"));
+  });
+
+  it("trash-retention returns error when storage service is unavailable", async () => {
+    const service = makeService({ storage: null });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "30",
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "failed");
+    assert.ok(result.detail.includes("storage service unavailable"));
+  });
+
+  it("trash-retention validates retention days from target", async () => {
+    const service = makeService({ storage: { root: () => ({ id: "root1" }), listRoots: () => [], list: async () => ({ ok: true, entries: [] }), remove: async () => ({ ok: true }) } });
+    service.createTask({
+      id: "trash-cleanup",
+      owner: "alice",
+      action: "trash-retention",
+      intervalMinutes: 60,
+      target: "not-a-number",
+    });
+    const result = await service.runTask("trash-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "failed");
+    assert.ok(result.detail.includes("invalid retention days"));
   });
 });
 

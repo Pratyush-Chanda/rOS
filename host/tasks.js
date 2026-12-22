@@ -56,7 +56,7 @@ function isPlainObject(value) {
  * arguments the service itself supplies. That is what makes a task safe to store
  * and to restore from a state file that somebody else may have edited.
  */
-export const TASK_ACTIONS = Object.freeze(["health-check", "backup", "repository-refresh", "app-health"]);
+export const TASK_ACTIONS = Object.freeze(["health-check", "backup", "repository-refresh", "app-health", "trash-retention"]);
 
 const ACTION_SET = new Set(TASK_ACTIONS);
 
@@ -67,6 +67,8 @@ const ACTION_SET = new Set(TASK_ACTIONS);
  *             by the `app-health` action and by the monitor.
  * backups:    the backup service, or anything with a `backup(rootId)` method.
  * repository: the repository service, or anything with a `refresh(sourceId)` method.
+ * storage:    the storage service, or anything with `root(id)` and `list(rootId, path)`.
+ *             Required for the `trash-retention` action.
  * roots:      the storage roots a `backup` task may name. The task names a root id;
  *             the service resolves the id against this list.
  */
@@ -75,6 +77,7 @@ export function createTasksService({
   apps = null,
   backups = null,
   repository = null,
+  storage = null,
   roots = [],
   logger = null,
   now = () => new Date(),
@@ -389,6 +392,33 @@ export function createTasksService({
       if (!result?.ok) return { ok: false, detail: result?.reason ?? "health failed" };
       return { ok: true, detail: `${appId}: ${result.state}` };
     },
+
+    "trash-retention": async (task, serviceNow) => {
+      if (!storage || typeof storage.root !== "function" || typeof storage.list !== "function") {
+        return { ok: false, detail: "storage service unavailable" };
+      }
+      const retentionDays = typeof task.target === "string" && task.target !== ""
+        ? Number(task.target)
+        : 30;
+      if (!Number.isInteger(retentionDays) || retentionDays < 1) {
+        return { ok: false, detail: "invalid retention days" };
+      }
+      const nowMs = typeof serviceNow === "function" ? serviceNow() : Date.now();
+      const cutoff = nowMs - retentionDays * 24 * 60 * 60 * 1000;
+      let removed = 0;
+      for (const root of storage.listRoots()) {
+        if (!root) continue;
+        const trashList = await storage.list(root.id, ".trash");
+        if (!trashList.ok) continue;
+        for (const entry of trashList.entries) {
+          if (entry.type === "file" && entry.mtimeMs !== undefined && entry.mtimeMs < cutoff) {
+            const removeResult = await storage.remove(root.id, `.trash/${entry.name}`);
+            if (removeResult.ok) removed += 1;
+          }
+        }
+      }
+      return { ok: true, detail: `removed ${removed} expired trash item(s)` };
+    },
   };
 
   /**
@@ -410,7 +440,7 @@ export function createTasksService({
     let outcome;
     let detail = null;
     try {
-      const result = await runner(task);
+      const result = await runner(task, now);
       outcome = result.ok ? "ok" : "failed";
       detail = result.detail ?? null;
     } catch (error) {

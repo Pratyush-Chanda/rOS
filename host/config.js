@@ -51,6 +51,9 @@ export const DEFAULT_CONFIG = Object.freeze({
   // Stage 10 / F4: share links are opt-in; the flag defaults to false so the
   // share-link routes are not registered unless explicitly enabled.
   shareLinks: false,
+  // Stage 10 / F7: trash retention in days (default 30). The task in host/tasks.js
+  // uses this value when no per-task override is given.
+  trashRetentionDays: 30,
   limits: {
     maxRequestBytes: 1048576,
     maxResponseBytes: 8388608,
@@ -267,6 +270,9 @@ export function validateConfig(raw) {
   requireInteger(merged.limits.maxSessionsPerUser, "limits.maxSessionsPerUser", { min: 1, max: 1000 });
   requireInteger(merged.limits.sessionTtlMs, "limits.sessionTtlMs", { min: 1000, max: Number.MAX_SAFE_INTEGER });
 
+  // Stage 10 / F7: trash retention days (1-3650, i.e., up to 10 years).
+  requireInteger(merged.trashRetentionDays, "trashRetentionDays", { min: 1, max: 3650 });
+
   // Stage 8.5: the operator-imposed port range, if any.
   const ports = { range: null };
   const rawPorts = merged.ports;
@@ -317,6 +323,8 @@ export function validateConfig(raw) {
     // service can test `resolvedConfig.shareLinks === true` and register the
     // share-link routes only when explicitly enabled.
     shareLinks: merged.shareLinks === true,
+    // Stage 10 / F7: trash retention days.
+    trashRetentionDays: merged.trashRetentionDays,
     // The Stage 6 sections are validated as objects here. Each track validates its
     // own keys when it builds its service, so a malformed key is reported by the
     // track rather than by this file.
