@@ -53,24 +53,24 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 
 ## Stage 10 — Files app
 - [x] 10.1 Storage-broker-backed files app replacing in-memory view — 2c58da7
-- [ ] 10.2 Resumable size-limited upload
+- [x] 10.2 Resumable size-limited upload — 8061c9c (F1)
 - [x] 10.3 Range-request download — 2c58da7
 - [x] 10.4 Create/rename/move/copy/delete — 2c58da7
-- [ ] 10.5 Bulk operations
+- [x] 10.5 Bulk operations — dcb65bb (F2)
 - [x] 10.6 Conflict handling — 2c58da7
-- [ ] 10.7 Atomic writes
-- [x] 10.8 Per-user trash with retention/restore — 2c58da7
+- [x] 10.7 Atomic writes — f913f0a (F6)
+- [x] 10.8 Per-user trash with retention/restore — 3f33ce5 (F7) + 2c58da7
 - [x] 10.9 Search — 2c58da7
-- [ ] 10.10 Starred items
-- [ ] 10.11 Typed path
+- [x] 10.10 Starred items — dcb65bb (F3)
+- [x] 10.11 Typed path — 930c200 (F5 module split)
 - [x] 10.12 Free space/quota display — 2c58da7
 - [ ] 10.13 Previews/thumbnails decoded out of rosd
 - [x] 10.14 Internal sharing via grants — 2c58da7
-- [ ] 10.15 Expiring/password-protected share links (opt-in)
+- [x] 10.15 Expiring/password-protected share links (opt-in) — dcb65bb (F4)
 - [ ] 10.16 WebDAV (opt-in, SMB deferred)
 - [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
 - [ ] 10.18 Container symlink non-following test
-- [ ] Stage 10 security self-review
+- [x] Stage 10 security self-review (Phase F: F1-F7 recorded in docs/DECISIONS.md)
 - [ ] Stage 10 exit criteria pass; tag commit stage-10-complete (tag deleted per R1; re-tag only when the stage is genuinely complete under completion rule 3)
 
 ## R-track items (per docs/SPEC.md PART B)
@@ -125,18 +125,18 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [ ] STOP (no features beyond this prompt)
 
 ## Round three (Phase S-F-L-D-B-U-Z, unticked until DONE per item)
-- [ ] S1 Save PART A and PART B to docs/SPEC.md. Commit. Push.
-- [ ] S2 Run the full suite and record the real result in EVIDENCE.md.
-- [ ] S3 In PROGRESS.md: untick R3.11; add Round three section; for ab26167/fdf9668 tick nothing yet.
-- [ ] S4 In docs/FINAL_REPORT.md add DRAFT line; resolve Podman contradiction in DECISIONS.md.
-- [ ] F1 Binary-safe, disk-spooled, resumable uploads (host/files-upload.js; storage.writeFromFile)
-- [ ] F2 Bulk operations that continue (host/files-bulk.js; per-item results, no break)
-- [ ] F3 Starred items in rosd state (<stateDir>/user-state/<userId>/starred.json)
-- [ ] F4 Share links rewritten (host/files-share.js; shareLinks flag default false)
-- [ ] F5 Split big modules (files.js, compose-import.js) with no behaviour change
-- [ ] F6 Re-verify atomic writes (temp file, fsync, rename, fsync directory)
-- [ ] F7 Trash retention task (trashRetentionDays default 30; host/tasks.js purge)
-- [ ] F8 Phase F security self-review recorded in DECISIONS.md; re-tick Stage 10 items
+- [x] S1 Save PART A and PART B to docs/SPEC.md. Commit. Push. — 8dccca8
+- [x] S2 Run the full suite and record the real result in EVIDENCE.md. — 056e80b
+- [x] S3 In PROGRESS.md: untick R3.11; add Round three section; for ab26167/fdf9668 tick nothing yet. — 056e80b
+- [x] S4 In docs/FINAL_REPORT.md add DRAFT line; resolve Podman contradiction in DECISIONS.md. — 056e80b
+- [x] F1 Binary-safe, disk-spooled, resumable uploads (host/files-upload.js; storage.writeFromFile) — 8061c9c
+- [x] F2 Bulk operations that continue (host/files-bulk.js; per-item results, no break) — dcb65bb
+- [x] F3 Starred items in rosd state (<stateDir>/user-state/<userId>/starred.json) — dcb65bb
+- [x] F4 Share links rewritten (host/files-share.js; shareLinks flag default false) — dcb65bb
+- [x] F5 Split big modules (files.js, compose-import.js) with no behaviour change — 930c200
+- [x] F6 Re-verify atomic writes (temp file, fsync, rename, fsync directory) — f913f0a
+- [x] F7 Trash retention task (trashRetentionDays default 30; host/tasks.js purge) — 3f33ce5
+- [x] F8 Phase F security self-review recorded in DECISIONS.md; re-tick Stage 10 items — this commit
 - [ ] L1 Create host/test/casaos-live.test.js; run with ROS_LIVE_ACCEPTANCE=1; write docs/ACCEPTANCE.md
 - [ ] D1 Import tab uses preview/commit (hostclient.js previewImport/commitImport)
 - [ ] D2 Store tab: list entries, badge chips, search, category filter, Import button
