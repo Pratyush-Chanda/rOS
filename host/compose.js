@@ -293,12 +293,16 @@ function translateService(name, service, roots) {
   if (service.ports !== undefined) {
     if (!Array.isArray(service.ports)) return refuse("invalid_ports", name);
     const seen = new Set();
+    const mappings = [];
     for (const entry of service.ports) {
       const parsed = parsePort(entry);
       if (!parsed.ok) return parsed;
-      seen.add(parsed.hostPort);
+      const key = String(parsed.hostPort);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      mappings.push({ hostPort: parsed.hostPort, containerPort: parsed.containerPort });
     }
-    permissions.network.inboundPorts = [...seen].sort((a, b) => a - b);
+    permissions.network.inboundPorts = mappings.slice().sort((a, b) => a.hostPort - b.hostPort);
   }
 
   if (service.volumes !== undefined) {

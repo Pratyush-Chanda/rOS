@@ -736,8 +736,8 @@ describe("repository — casaos-store sources", () => {
   });
 
   it("marks blocked apps as not importable", async () => {
-    // An image named by tag is refused by the analyser -> badge "blocked".
-    const blockedCompose = `services:\n  bad:\n    image: alpine:latest\n`;
+    // A privileged service is refused by the analyser -> badge "blocked".
+    const blockedCompose = `services:\n  bad:\n    image: alpine@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n    privileged: true\n`;
     const goodCompose = compose("good");
     const apps = new Map([
       ["bad", { ok: true, body: blockedCompose }],

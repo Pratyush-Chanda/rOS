@@ -152,8 +152,6 @@ describe("Stage 10.5: bulk file operations (F2)", () => {
       },
     });
     assert.equal(res.status, 200);
-    assert.equal(res.body.requested, 5);
-    assert.equal(res.body.completed, 5);
     assert.equal(res.body.results.length, 5);
     assert.ok(res.body.results.every((r) => r.ok === true));
 
@@ -168,29 +166,31 @@ describe("Stage 10.5: bulk file operations (F2)", () => {
     assert.equal(copyGone.status, 404);
   });
 
-  it("stops at the first failure and reports per-item results", async () => {
+  it("continues on failure and reports per-item results", async () => {
     const res = await api("POST", "/files/bulk", {
       body: {
         operations: [
           { op: "write", root: "home-bob", path: "bulk-ok.txt", content: "ok" },
           { op: "remove", root: "home-bob", path: "does-not-exist.txt" },
-          { op: "write", root: "home-bob", path: "bulk-never.txt", content: "never" },
+          { op: "write", root: "home-bob", path: "bulk-after-fail.txt", content: "after fail" },
         ],
       },
     });
-    assert.equal(res.status, 400);
-    assert.equal(res.body.error.code, "bulk_failed");
-    assert.equal(res.body.error.index, 1);
-    assert.equal(res.body.error.reason, "not_found");
-    assert.equal(res.body.error.results.length, 2);
-    assert.equal(res.body.error.results[0].ok, true);
-    assert.equal(res.body.error.results[1].ok, false);
-    assert.equal(res.body.error.results[1].status, 404);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.results.length, 3);
+    assert.equal(res.body.results[0].ok, true);
+    assert.equal(res.body.results[0].index, 0);
+    assert.equal(res.body.results[1].ok, false);
+    assert.equal(res.body.results[1].index, 1);
+    assert.equal(res.body.results[1].reason, "not_found");
+    assert.equal(res.body.results[2].ok, true);
+    assert.equal(res.body.results[2].index, 2);
 
     const ok = await api("GET", "/files/file?root=home-bob&path=bulk-ok.txt");
     assert.equal(ok.status, 200);
-    const never = await api("GET", "/files/file?root=home-bob&path=bulk-never.txt");
-    assert.equal(never.status, 404);
+    const afterFail = await api("GET", "/files/file?root=home-bob&path=bulk-after-fail.txt");
+    assert.equal(afterFail.status, 200);
+    assert.equal(afterFail.body.content, "after fail");
   });
 
   it("rejects an empty batch", async () => {
@@ -218,11 +218,27 @@ describe("Stage 10.5: bulk file operations (F2)", () => {
     const res = await api("POST", "/files/bulk", {
       body: { operations: [{ op: "frobnicate", root: "home-bob", path: "x.txt" }] },
     });
-    assert.equal(res.status, 400);
-    assert.equal(res.body.error.code, "bulk_failed");
-    assert.equal(res.body.error.index, 0);
-    assert.equal(res.body.error.reason, "unknown_operation");
-    assert.equal(res.body.error.results.length, 1);
-    assert.equal(res.body.error.results[0].ok, false);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.results.length, 1);
+    assert.equal(res.body.results[0].ok, false);
+    assert.equal(res.body.results[0].index, 0);
+    assert.equal(res.body.results[0].reason, "unknown_operation");
+  });
+
+  it("rejects an operation in another user's root", async () => {
+    const res = await api("POST", "/files/bulk", {
+      body: {
+        operations: [
+          { op: "write", root: "home-bob", path: "ok.txt", content: "ok" },
+          { op: "write", root: "home-admin", path: "fail.txt", content: "fail" },
+          { op: "write", root: "home-bob", path: "after-fail.txt", content: "after" },
+        ],
+      },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.results.length, 3);
+    assert.equal(res.body.results[0].ok, true);
+    assert.equal(res.body.results[1].ok, false);
+    assert.equal(res.body.results[2].ok, true);
   });
 });

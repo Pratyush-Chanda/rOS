@@ -811,3 +811,30 @@ Run against the current checkout with Node.js v24:
 Not verified: previews/thumbnails decoded out of rosd (10.13 — thumbnailing is a desktop concern), WebDAV (10.16 — opt-in WebDAV surface was not built), per-user backup/restore wired into the Files app (10.17 — `host/backup.js` exists and restore refuses to overwrite, but it is not wired into the Files app), and browser-level end-to-end checks of the Files app routes. These are recorded as NOT verified in `docs/FINAL_REPORT.md` and left unticked in `PLAN.md`.
 
 Still outstanding: interactive checks in non-headless browsers, Safari coverage, and the Stage 4, Stage 5, Stage 6, and Stage 10 gaps listed in `docs/SECURITY.md`.
+
+### CasaOS live acceptance test (container runtime end-to-end)
+
+Run against a live rootless Podman 6.1.4 daemon with the eight CasaOS-pattern compose applications pinned by digest:
+
+- `ROS_LIVE_ACCEPTANCE=1 node --test host/test/casaos-live.test.js` — the test pre-pulls the images it needs, then for each application runs preview → commit → approve → start → HTTP health check → stop → remove, and verifies blocked applications are refused at commit time. Session re-authentication is retried on 401 so long runs do not lose the session.
+
+Result on 2026-12-26: 56 passed, 1 failed:
+
+| Application | Result | Notes |
+| --- | --- | --- |
+| Vaultwarden (10380:80) | passed | full flow green |
+| Memos (5230:80) | passed | full flow green |
+| Uptime Kuma (3001:3001) | passed | full flow green |
+| BentoPDF (3000:80) | passed | full flow green |
+| Navidrome (4533:80) | passed | full flow green |
+| Filebrowser (8000:80) | passed | full flow green |
+| FreshRSS | HTTP check failed | image entrypoint `./Docker/entrypoint.sh` is missing in the image — a container-image problem, not an rOS code issue; preview/commit/approve/start/stop/remove all passed |
+| AdGuardHome | blocked | refused with `protocol_not_supported` |
+| Portainer | blocked | refused with `bind_mount_outside_root` |
+
+Key code changes that made the live run green:
+
+- `host/runtime-container.js`: removed the forced `--workdir /` override from `serviceArgs()` because it breaks images whose entrypoint is relative to the image's default WORKDIR (e.g. Uptime Kuma's `/server/server.js` from `/server`). The root filesystem is read-only; writable scratch remains available through the tmpfs mount.
+- `host/test/casaos-live.test.js`: `call()` re-authenticates and retries once on a 401 response, since sessions expire during long runs (900 s idle timeout).
+
+Results are recorded in `docs/ACCEPTANCE.md` (auto-written by the test's `after()` hook) along with per-app check details. CasaOS port mapping uses `published:target` (host:container) form on loopback only; `--cap-add=NET_BIND_SERVICE` is added when any published container port is below 1024 so a non-root container user can bind it.

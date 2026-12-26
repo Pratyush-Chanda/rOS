@@ -388,7 +388,7 @@ describe("Stage 10: Files app host service endpoints", () => {
     assert.equal(read.body.content, "replaced content here");
   });
 
-  it("runs a batch of operations and stops at the first failure", async () => {
+  it("runs a batch of operations and continues on failure with per-item results", async () => {
     const batch = await api("POST", "/files/bulk", {
       cookie: userCookie,
       csrf: userCsrf,
@@ -401,10 +401,19 @@ describe("Stage 10: Files app host service endpoints", () => {
         ],
       },
     });
-    assert.equal(batch.status, 400);
-    assert.equal(batch.body.error.reason, "unknown_operation");
+    // New F2 behavior: returns 200 with per-item results, never stops at first failure
+    assert.equal(batch.status, 200);
+    assert.ok(Array.isArray(batch.body.results));
+    assert.equal(batch.body.results.length, 4);
+    // First three succeed
+    assert.equal(batch.body.results[0].ok, true);
+    assert.equal(batch.body.results[1].ok, true);
+    assert.equal(batch.body.results[2].ok, true);
+    // Fourth fails with unknown_operation
+    assert.equal(batch.body.results[3].ok, false);
+    assert.equal(batch.body.results[3].reason, "unknown_operation");
 
-    // First two writes took effect; the removal took effect; nothing after the failure.
+    // All operations were attempted: bulk-a.txt was written then removed, bulk-b.txt exists
     const gone = await api("GET", "/files/file?root=home-alice&path=bulk-a.txt", {
       cookie: userCookie,
     });

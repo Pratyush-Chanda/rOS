@@ -4,16 +4,14 @@
  * Runs a sequential batch of file operations (write, remove, mkdir, copy, move).
  * Each operation is authorised and executed through the same code paths as the
  * single-entry endpoints on the files service, so a batch can never do more than
- * its entries could have done one at a time. Processing stops at the first
- * failure: operations before it have taken effect and are reported, together with
- * the failure index and reason. The batch is not transactional — there is no
- * rollback of completed operations — and the response says so through `completed`.
+ * its entries could have done one at a time. One failure never stops the others;
+ * every item is authorised and attempted, and per-item results are returned.
  */
 
 import { API_PREFIX, json } from "./routes.js";
 
 /** The maximum number of operations a single bulk request may carry. */
-export const MAX_BULK_OPERATIONS = 64;
+export const MAX_BULK_OPERATIONS = 200;
 
 /**
  * Create the bulk operation service.
@@ -31,9 +29,8 @@ export function createBulkService({ files, audit, logger } = {}) {
   /**
    * Run a batch of file operations in order.
    *
-   * Returns { ok: true, body: { results, completed, requested }, status } on
-   * full success, or { ok: false, body: { error, reason, index, results }, status }
-   * on the first failure.
+   * Returns { ok: true, body: { results }, status }.
+   * Every item is attempted; failures are reported per-item but do not stop the batch.
    */
   async function bulk(session, headers, body) {
     const operations = Array.isArray(body?.operations) ? body.operations : [];
@@ -43,59 +40,57 @@ export function createBulkService({ files, audit, logger } = {}) {
     }
 
     const results = [];
-    const complete = (outcome) => {
-      if (outcome?.ok === true) {
-        results.push({ ok: true, status: outcome.status ?? 200, ...(outcome.body ?? {}) });
-        return true;
-      }
-      results.push({
-        ok: false,
-        status: outcome?.status ?? 400,
-        error: outcome?.body?.error ?? "invalid_input",
-        reason: outcome?.body?.reason ?? null,
-      });
-      return false;
-    };
 
     for (let index = 0; index < operations.length; index += 1) {
       const operation = operations[index];
       const kind = typeof operation?.op === "string" ? operation.op : "";
       let outcome;
-      if (kind === "write") {
-        outcome = await files.write(
-          session,
-          headers,
-          new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
-          { content: typeof operation.content === "string" ? operation.content : null, createOnly: operation.createOnly === true },
-        );
-      } else if (kind === "remove") {
-        outcome = await files.remove(
-          session,
-          headers,
-          new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
-        );
-      } else if (kind === "mkdir") {
-        outcome = await files.makeDirectory(
-          session,
-          headers,
-          new URLSearchParams({ root: operation.root ?? "" }),
-          { path: operation.path },
-        );
-      } else if (kind === "copy") {
-        outcome = await files.copy(session, headers, operation);
-      } else if (kind === "move") {
-        outcome = await files.move(session, headers, operation);
-      } else {
-        outcome = json({ error: "invalid_input", reason: "unknown_operation", detail: kind }, 400);
+
+      try {
+        if (kind === "write") {
+          outcome = await files.write(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
+            { content: typeof operation.content === "string" ? operation.content : null, createOnly: operation.createOnly === true },
+          );
+        } else if (kind === "remove") {
+          outcome = await files.remove(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "", path: operation.path ?? "" }),
+          );
+        } else if (kind === "mkdir") {
+          outcome = await files.makeDirectory(
+            session,
+            headers,
+            new URLSearchParams({ root: operation.root ?? "" }),
+            { path: operation.path },
+          );
+        } else if (kind === "copy") {
+          outcome = await files.copy(session, headers, operation);
+        } else if (kind === "move") {
+          outcome = await files.move(session, headers, operation);
+        } else {
+          outcome = json({ error: "invalid_input", reason: "unknown_operation", detail: kind }, 400);
+        }
+      } catch (error) {
+        outcome = json({ error: "internal_error", reason: "operation_exception", detail: error.message }, 500);
       }
 
-      if (!complete(outcome)) {
-        return json({ error: "bulk_failed", reason: outcome?.body?.reason ?? "unknown_operation", index, results }, 400);
+      const ok = outcome?.ok === true;
+      const result = {
+        index,
+        ok,
+      };
+      if (!ok) {
+        result.reason = outcome?.body?.reason ?? "unknown_operation";
       }
+      results.push(result);
     }
 
     record(session.user, "storage.bulk", `operations:${operations.length}`, "allowed", "grant");
-    return { ok: true, body: { results, completed: results.length, requested: operations.length } };
+    return { ok: true, body: { results } };
   }
 
   return { bulk, MAX_BULK_OPERATIONS };

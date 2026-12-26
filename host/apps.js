@@ -226,6 +226,8 @@ export function createAppManager({
         path: request.path,
         access: request.access,
         port: request.port,
+        containerPort: request.containerPort ?? null,
+        containerPath: request.containerPath ?? null,
         device: request.device,
         outbound: request.outbound,
         enforceable: request.enforceable,
@@ -287,11 +289,28 @@ export function createAppManager({
 
   function provisionDataRoot(id) {
     const rootId = dataRootId(id);
-    if (storage && storage.root(rootId)) return { ok: true, root: storage.root(rootId) };
+    if (storage && storage.root(rootId)) {
+      // Make sure the grant store knows about this root too, so that grants
+      // can reference it when a storage permission is approved.
+      if (grants && typeof grants.addRoot === "function") {
+        const root = storage.root(rootId);
+        if (root) {
+          grants.addRoot({
+            id: root.id,
+            path: root.path,
+            kind: root.kind,
+            owner: root.owner,
+            readOnly: root.readOnly,
+            label: root.label,
+          });
+        }
+      }
+      return { ok: true, root: storage.root(rootId) };
+    }
     const directory = dataRootPath(id);
     fs.mkdirSync(directory, { recursive: true });
     if (!storage) return { ok: true, root: null };
-    return storage.addRoot({
+    const added = storage.addRoot({
       id: rootId,
       path: directory,
       kind: "app",
@@ -299,6 +318,17 @@ export function createAppManager({
       readOnly: false,
       label: `Data root for ${id}`,
     });
+    if (added.ok && grants && typeof grants.addRoot === "function") {
+      grants.addRoot({
+        id: rootId,
+        path: directory,
+        kind: "app",
+        owner: id,
+        readOnly: false,
+        label: `Data root for ${id}`,
+      });
+    }
+    return added;
   }
 
   /**
@@ -311,7 +341,8 @@ export function createAppManager({
     const network = manifest && isPlainObject(manifest.permissions) ? manifest.permissions.network : null;
     const ports = [];
     if (network && Array.isArray(network.inboundPorts)) {
-      for (const port of network.inboundPorts) {
+      for (const entry of network.inboundPorts) {
+        const port = typeof entry === "number" ? entry : entry.hostPort;
         if (Number.isInteger(port) && port >= 1 && port <= 65535) ports.push(port);
       }
     }
@@ -366,6 +397,7 @@ export function createAppManager({
     const created = grants.create({
       subject: { type: "app", id: record.identityId },
       object: { rootId: request.root, path: request.path ?? "" },
+      containerPath: request.containerPath ?? null,
       actions: actionsFor(request.access),
       mode: request.access === "read-write" ? "read-write" : "read-only",
       reason: `application ${record.id} permission request`,

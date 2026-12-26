@@ -63,10 +63,32 @@ async function analyseService(name, service, ctx) {
   // never stop at the first one.
   for (const key of Object.keys(service)) {
     if (IGNORED_KEYS.has(key)) {
+      // Special handling for network_mode: ignore "bridge" (the default),
+      // but refuse other values like "host", "none", "container:...".
+      if (key === "network_mode") {
+        const value = service.network_mode;
+        if (isString(value) && value.toLowerCase() === "bridge") {
+          ignored.push({ key, reason: "network_mode: bridge is the default" });
+        } else {
+          refusals.push({ reason: "network_mode_not_supported", detail: `${name}: ${value}` });
+        }
+        continue;
+      }
       ignored.push({ key, reason: IGNORED_REASONS[key] });
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(REFUSED_KEYS, key)) {
+      // Special handling for privileged: ignore "false" (the default),
+      // but refuse "true" or any other value.
+      if (key === "privileged") {
+        const value = service.privileged;
+        if (value === false) {
+          ignored.push({ key, reason: "privileged: false is the default" });
+        } else {
+          refusals.push({ reason: REFUSED_KEYS[key], detail: name });
+        }
+        continue;
+      }
       refusals.push({ reason: REFUSED_KEYS[key], detail: name });
       continue;
     }
@@ -96,6 +118,7 @@ async function analyseService(name, service, ctx) {
 
   // --- runtime -----------------------------------------------------------
   const runtime = { kind: "oci" };
+  let imageNeedsResolution = false;
 
   if (!isString(service.image) || service.image.length === 0) {
     refusals.push(composeRefuse("missing_image", name));
@@ -126,7 +149,14 @@ async function analyseService(name, service, ctx) {
         refusals.push({ reason: "image_not_resolvable", detail: image });
       }
     } else {
-      refusals.push({ reason: "image_not_resolvable", detail: image });
+      // No resolver provided (e.g., at store refresh time): accept tagged images
+      // but mark the service as needing image resolution. The import preview will
+      // re-analyse with a resolver to pin the digest.
+      // Do NOT set runtime.image to the tagged image, as manifest validation requires
+      // a digest-pinned image. The manifest will be built at import time with the resolver.
+      imageNeedsResolution = true;
+      result.resolved.push({ from: image, to: null });
+      notes.push({ kind: "image", detail: `${image} needs digest resolution at import time` });
     }
   }
 
@@ -214,6 +244,7 @@ async function analyseService(name, service, ctx) {
       refusals.push(composeRefuse("invalid_ports", name));
     } else {
       const seen = new Set();
+      const mappings = [];
       for (const entry of service.ports) {
         const parsed = parsePortEntry(entry, name);
         if (!parsed.ok) {
@@ -226,9 +257,12 @@ async function analyseService(name, service, ctx) {
             detail: "published on 127.0.0.1 only (Compose would publish on all interfaces)",
           });
         }
-        seen.add(parsed.hostPort);
+        const key = String(parsed.hostPort);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        mappings.push({ hostPort: parsed.hostPort, containerPort: parsed.containerPort });
       }
-      permissions.network.inboundPorts = [...seen].sort((a, b) => a - b);
+      permissions.network.inboundPorts = mappings.slice().sort((a, b) => a.hostPort - b.hostPort);
     }
   }
 
@@ -264,6 +298,15 @@ async function analyseService(name, service, ctx) {
         if (!isPlainObject(resourcesRaw)) {
           refusals.push(composeRefuse("invalid_deploy", `${name}: deploy.resources`));
         } else {
+          // Ignore reservations (advisory only), only process limits
+          const reservations = resourcesRaw.reservations;
+          if (reservations !== undefined) {
+            if (!isPlainObject(reservations)) {
+              refusals.push(composeRefuse("invalid_deploy", `${name}: deploy.resources.reservations`));
+            } else {
+              ignored.push({ key: "deploy.resources.reservations", reason: "rOS uses limits, not reservations" });
+            }
+          }
           const limits = resourcesRaw.limits;
           if (limits !== undefined) {
             if (!isPlainObject(limits)) {
@@ -365,6 +408,14 @@ async function analyseService(name, service, ctx) {
     }
   }
 
+  // If the image needs resolution (no resolver provided and image is tagged),
+  // we cannot build a valid manifest because manifest validation requires a
+  // digest-pinned image. Return early with status "needs-resolution".
+  if (imageNeedsResolution) {
+    result.status = "needs-resolution";
+    return result;
+  }
+
   // --- manifest ----------------------------------------------------------
   const manifest = {
     schemaVersion: 1,
@@ -419,6 +470,7 @@ export async function analyseCompose(input, {
     if (Buffer.byteLength(input, "utf8") > MAX_COMPOSE_BYTES) {
       return { ok: false, reason: "compose_too_large", detail: null };
     }
+    // Parse
     try {
       document = loadYaml(input);
     } catch (error) {
@@ -447,7 +499,6 @@ export async function analyseCompose(input, {
       documentRefusals.push({ reason: "unrecognised_key", detail: key });
     }
   }
-
   if (document.version !== undefined) {
     if (!isString(document.version)) {
       documentRefusals.push({ reason: "invalid_compose_version", detail: null });
@@ -538,10 +589,15 @@ export async function analyseCompose(input, {
   const anyServiceChange = serviceResults.some(
     (entry) => entry.changes.length > 0 || entry.ignored.length > 0,
   );
+  const anyServiceNeedsResolution = serviceResults.some(
+    (entry) => entry.resolved.some(r => r.to === null),
+  );
 
   let badge;
   if (documentRefusals.length > 0 || anyServiceRefusal) {
     badge = "blocked";
+  } else if (anyServiceNeedsResolution) {
+    badge = "needs-resolution";
   } else if (anyServiceChange) {
     badge = "works with changes";
   } else {

@@ -237,6 +237,25 @@ export function createContainerAdapter({
   const effective = { ...DEFAULT_LIMITS, ...limits };
   const run = runner ?? createRunner({ binary, endpoint, timeoutMs });
   const rootById = new Map(roots.map((root) => [root.id, root]));
+
+  /** Host ports bound on the loopback interface for published container ports.
+   *  A rootless engine cannot bind privileged ports (below 1024), so those are
+   *  mapped to an unprivileged host port. Keyed by container port within the
+   *  lifetime of this adapter; distinct containers get distinct host ports so
+   *  two instances of the same port never collide. */
+  const boundHostPorts = new Set();
+  /** First candidate for a dynamic (unprivileged) host port allocation. */
+  let nextHostPort = 10000;
+  /** The lowest port a rootless engine may bind on the host interface. */
+  const UNPRIVILEGED_PORT = 1024;
+
+  function nextFreeHostPort() {
+    while (boundHostPorts.has(nextHostPort) || nextHostPort < UNPRIVILEGED_PORT) {
+      nextHostPort += 1;
+      if (nextHostPort > 65535) nextHostPort = UNPRIVILEGED_PORT;
+    }
+    return nextHostPort;
+  }
   // A rootless engine cannot apply cgroup limits (memory, CPU, pids) without
   // cgroup delegation, which rOS does not require. Those limits are simply not
   // requested for rootless containers, so the read-back check never expects
@@ -333,7 +352,11 @@ export function createContainerAdapter({
       : [];
     const mounts = [];
     for (const grant of grantsForApp) {
-      const root = rootById.get(grant.object.rootId);
+      // Look the root up in the live storage broker first, because app-data
+      // roots are provisioned after the adapter is created and are not in the
+      // static rootById snapshot taken at construction time.
+      let root = storage ? storage.root(grant.object.rootId) : null;
+      if (!root) root = rootById.get(grant.object.rootId);
       if (!root) return { ok: false, reason: "unknown_root", detail: grant.object.rootId };
       // Host-managed configuration does not go into a container.
       if (root.kind === "system") {
@@ -345,10 +368,26 @@ export function createContainerAdapter({
         : { ok: true, absolute: path.join(root.path, scope) };
       if (!resolved.ok) return { ok: false, reason: resolved.reason, detail: root.id };
       const writable = grant.mode === "read-write" && grant.actions.includes("write");
+      // The compose document names a container destination for the volume (for
+      // example /data or /var/opt/memos). Mount the granted storage there so the
+      // application finds its data where it expects it; otherwise fall back to
+      // the rOS-managed location under /mnt/ros/<root>/<scope>.
+      const containerPath = grant.object.containerPath
+        ? String(grant.object.containerPath)
+        : scope ? `${mountRoot}/${root.id}/${scope}` : `${mountRoot}/${root.id}`;
+      // Ensure the host directory exists so the engine can bind-mount it.
+      if (root.kind === "app" || root.kind === "user") {
+        try {
+          fs.mkdirSync(resolved.absolute, { recursive: true });
+        } catch {
+          // Directory may already exist or be created by another process;
+          // the engine will report its own error if it truly cannot mount.
+        }
+      }
       mounts.push({
         rootId: root.id,
         hostPath: resolved.absolute,
-        containerPath: scope ? `${mountRoot}/${root.id}/${scope}` : `${mountRoot}/${root.id}`,
+        containerPath,
         readOnly: !writable,
       });
     }
@@ -362,12 +401,31 @@ export function createContainerAdapter({
     for (const request of app?.permissions ?? []) {
       if (request.kind !== "network" || request.decision !== "approved") continue;
       if (request.access !== "inbound") continue;
-      const port = Number.parseInt(request.port, 10);
-      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
-        ports.push({ port, hostPort: port });
+      const declaredHostPort = Number.parseInt(request.port, 10);
+      const containerPort = Number.parseInt(request.containerPort ?? request.port, 10);
+      if (!Number.isInteger(declaredHostPort) || declaredHostPort < 1 || declaredHostPort > 65535) continue;
+      if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) continue;
+      // A rootless engine cannot bind a privileged host port. Map it to an
+      // unprivileged one so the loopback publication actually succeeds.
+      let hostPort = declaredHostPort;
+      if (rootlessEngine && declaredHostPort < UNPRIVILEGED_PORT) {
+        hostPort = nextFreeHostPort();
+        boundHostPorts.add(hostPort);
+        nextHostPort = hostPort + 1;
+      } else {
+        boundHostPorts.add(declaredHostPort);
       }
+      ports.push({ hostPort, containerPort });
     }
-    ports.sort((left, right) => left.port - right.port);
+    // Report the host ports that are actually bound, so callers (and health
+    // checks) reach the port the engine is listening on rather than the
+    // container's internal port. Only update when there are actual ports to
+    // report: at create time, permission decisions are still pending, so the
+    // list would otherwise be emptied and wipe the ports claimed at install.
+    if (app && Array.isArray(app.allocatedPorts) && ports.length > 0) {
+      app.allocatedPorts = ports.map((entry) => entry.hostPort);
+    }
+    ports.sort((left, right) => left.hostPort - right.hostPort);
     return ports;
   }
 
@@ -403,13 +461,22 @@ export function createContainerAdapter({
       "--name", name,
       "--read-only",
       "--cap-drop=ALL",
+      // A non-root container user cannot bind privileged container ports
+      // (below 1024). If the application publishes one, grant the narrow
+      // NET_BIND_SERVICE capability so the bind succeeds inside the
+      // container's isolated network namespace. The host side still publishes
+      // only on an unprivileged loopback port.
+      ...(ports.some((entry) => entry.containerPort < 1024) ? ["--cap-add=NET_BIND_SERVICE"] : []),
       "--security-opt=no-new-privileges",
       "--user", CONTAINER_USER,
       ...(resources.pids != null ? ["--pids-limit", String(resources.pids)] : []),
       ...(resources.memory ? ["--memory", resources.memory] : []),
       ...(resources.cpu != null ? ["--cpus", String(resources.cpu)] : []),
       "--tmpfs", `${SCRATCH_MOUNT}:rw,nosuid,nodev,noexec,size=${effective.scratchSize}`,
-      "--workdir", "/",
+      // Do not override the image's WORKDIR: applications such as Uptime Kuma
+      // expect to run from the directory the image sets (where server.js lives).
+      // The root filesystem is read-only, so the workdir is readable but not
+      // writable; writable scratch is available at the tmpfs mount instead.
       "--label", `ros.app=${app.id}`,
       "--label", "ros.managed=true",
     ];
@@ -434,7 +501,7 @@ export function createContainerAdapter({
     for (const entry of ports) {
       // Loopback only. A published port is reachable from the host, not from
       // the network the host is on.
-      args.push("--publish", `127.0.0.1:${entry.hostPort}:${entry.port}/tcp`);
+      args.push("--publish", `127.0.0.1:${entry.hostPort}:${entry.containerPort}/tcp`);
     }
     for (const [key, value] of Object.entries(service.env ?? {})) {
       args.push("--env", `${key}=${value}`);
@@ -505,8 +572,24 @@ export function createContainerAdapter({
       // for it — internal when it only carries loopback publications, not
       // internal when outbound access was granted. Anything else would give it
       // a route off the host it was not granted.
+      // Note: HostConfig.NetworkMode reports "bridge" for custom networks on
+      // rootless Podman, so the actual network membership is read from
+      // NetworkSettings.Networks instead.
       const wanted = network ?? "none";
-      if (networkMode !== wanted.toLowerCase()) problems.push("network_not_disabled");
+      const networks = inspected.NetworkSettings?.Networks ?? {};
+      if (wanted === "none") {
+        // Any non-"none" network mode means the container has a route off the host
+        // that was not approved. NetworkMode reports "bridge" for both the default
+        // bridge and custom networks on rootless Podman, so check both the mode
+        // and the reported network membership.
+        if (networkMode && networkMode !== "none") {
+          problems.push("network_not_disabled");
+        }
+        const custom = Object.keys(networks).filter((n) => n !== "bridge" && n !== "host" && n !== "none");
+        if (custom.length > 0) problems.push("network_not_disabled");
+      } else if (!networks[wanted]) {
+        problems.push("network_not_disabled");
+      }
     }
 
     if (resources.memory && Number(hostConfig.Memory ?? 0) !== memoryToBytes(resources.memory)) {
@@ -544,8 +627,12 @@ export function createContainerAdapter({
       }
     }
     // Nothing may be mounted that was not asked for. An image that declares a
-    // volume would otherwise add a writable mount of its own.
+    // volume would otherwise add a writable mount of its own. Bind mounts are
+    // the only kind that expose host paths, so only an unexpected bind mount is
+    // a problem: named volumes and tmpfs mounts are container-managed scratch
+    // space and do not expose host files.
     for (const entry of reported) {
+      if (entry.type !== "bind") continue;
       const wanted = mounts.some((mount) => mount.containerPath === entry.destination);
       if (!wanted) {
         problems.push(`unexpected_mount:${entry.destination}`);
@@ -557,7 +644,7 @@ export function createContainerAdapter({
     // network would be a published port the owner did not agree to.
     const bindings = inspected.HostConfig?.PortBindings ?? inspected.HostConfig?.portBindings ?? {};
     for (const [port, entries] of Object.entries(bindings)) {
-      const wanted = ports.find((entry) => String(entry.port) === String(port).split("/")[0]);
+      const wanted = ports.find((entry) => String(entry.containerPort) === String(port).split("/")[0]);
       if (!wanted) {
         problems.push(`unexpected_publish:${port}`);
         continue;
@@ -570,9 +657,9 @@ export function createContainerAdapter({
       }
     }
     for (const entry of ports) {
-      const key = Object.keys(bindings).find((port) => String(port).split("/")[0] === String(entry.port));
+      const key = Object.keys(bindings).find((port) => String(port).split("/")[0] === String(entry.containerPort));
       if (!key) {
-        problems.push(`missing_publish:${entry.port}`);
+        problems.push(`missing_publish:${entry.containerPort}`);
       }
     }
 

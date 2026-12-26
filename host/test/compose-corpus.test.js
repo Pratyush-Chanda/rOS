@@ -89,7 +89,10 @@ describe("analyseCompose - working imports (Vaultwarden-like fixtures)", () => {
     assert.equal(service.manifest.runtime.env.TZ, "UTC");
     assert.equal(service.manifest.runtime.env.PUID, "0");
     assert.equal(service.manifest.permissions.network.outbound, true);
-    assert.equal(service.manifest.permissions.network.inboundPorts[0], 8080);
+    assert.deepEqual(service.manifest.permissions.network.inboundPorts[0], {
+      hostPort: 8080,
+      containerPort: 80,
+    });
     assert.equal(service.manifest.permissions.storage.length, 1);
     assert.equal(service.manifest.permissions.storage[0].root, "@app-data");
     assert.equal(service.manifest.permissions.storage[0].path, "");

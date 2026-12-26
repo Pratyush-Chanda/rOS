@@ -47,6 +47,9 @@ const IGNORED_KEYS = new Set([
   "x-casaos",
   "mem_reservation",
   "cpu_shares",
+  // network_mode: bridge is the Docker Compose default; ignore it.
+  // Other values (host, none, container:...) are refused in analyseService.
+  "network_mode",
 ]);
 const IGNORED_REASONS = Object.freeze({
   restart: "rOS manages restarts",
@@ -66,6 +69,7 @@ const IGNORED_REASONS = Object.freeze({
   "x-casaos": "service-level CasaOS metadata is display-only",
   mem_reservation: "rOS resource limits are `mem_limit` and `cpus` only",
   cpu_shares: "rOS resource limits are `mem_limit` and `cpus` only",
+  network_mode: "network_mode: bridge is the default",
 });
 
 // Service keys that are still refused, with the reason name reused from the
@@ -74,7 +78,6 @@ const REFUSED_KEYS = Object.freeze({
   privileged: "privileged_not_supported",
   cap_add: "added_capabilities_not_supported",
   devices: "devices_not_supported",
-  network_mode: "network_mode_not_supported",
   pid: "pid_not_supported",
   ipc: "ipc_not_supported",
   security_opt: "security_opt_not_supported",
@@ -296,7 +299,7 @@ export function parseVolumeEntry(entry, ctx) {
       });
       return {
         ok: true,
-        grant: { root: "@app-data", path: sub, access },
+        grant: { root: "@app-data", path: sub, access, containerPath: destination },
       };
     }
   }
@@ -312,7 +315,7 @@ export function parseVolumeEntry(entry, ctx) {
       kind: "volume",
       detail: `mapped /DATA/${folder} to your home folder ${folder}; requires a storage grant you approve`,
     });
-    return { ok: true, grant: { root: "@home", path, access } };
+    return { ok: true, grant: { root: "@home", path, access, containerPath: destination } };
   }
 
   // 3. Named volume -> stored in the application's data folder.
@@ -327,7 +330,7 @@ export function parseVolumeEntry(entry, ctx) {
       kind: "volume",
       detail: `named volume '${normal}' stored in the application's data folder`,
     });
-    return { ok: true, grant: { root: "@app-data", path: "volumes/" + normal, access } };
+    return { ok: true, grant: { root: "@app-data", path: "volumes/" + normal, access, containerPath: destination } };
   }
 
   // 4. Absolute path inside a configured storage root -> as today.
@@ -341,6 +344,7 @@ export function parseVolumeEntry(entry, ctx) {
       root: root.id,
       path: normal === root.path ? "" : normal.slice(root.path.length + 1),
       access,
+      containerPath: destination,
     },
   };
 }

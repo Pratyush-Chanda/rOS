@@ -273,7 +273,7 @@ describe("POST /api/v1/apps/import/preview", () => {
   });
 
   it("rejects a store source (not configured in this stage)", async () => {
-    const response = await postPreview(aliceCookie, { store: "github", compose: composePinned });
+    const response = await postPreview(aliceCookie, { store: { source: "github", app: "x" }, compose: composePinned });
     assert.equal(response.status, 400);
     const body = await response.json();
     assert.equal(body.error.reason, "store_not_configured");

@@ -454,11 +454,13 @@ async function storeEntry(sourceId, owner, repo, branch, pathName, compose) {
   const text = compose.toString("utf8");
   const digest = crypto.createHash("sha256").update(text).digest("hex");
   const app = pathName.split("/")[1];
+  // appId for analysis must match APP_ID pattern (lowercase)
+  const appId = app.toLowerCase();
   let badge = "blocked";
   let refusals = [];
   let display = null;
   const analyse = await analyseCompose(text, {
-    appId: app,
+    appId,
     storageRoots: [],
   });
   if (analyse.ok) {
@@ -567,6 +569,9 @@ export function createRepositoryService({
 
   const stateFile = path.join(stateDir, "repository.json");
   const catalogueDir = catalogue.directory ?? null;
+
+  // In-memory cache for store compose files: sourceId -> app -> compose text
+  const composeCache = new Map();
 
   // --- state --------------------------------------------------------------------
 
@@ -1206,6 +1211,10 @@ export function createRepositoryService({
       task: async (pathName) => {
         const rawUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${pathName}`;
         const compose = await fetchBytes(fetchImpl, rawUrl);
+        const app = pathName.split("/")[1];
+        // Cache the compose file for later use by getStoreCompose
+        if (!composeCache.has(source.id)) composeCache.set(source.id, new Map());
+        composeCache.get(source.id).set(app, compose.toString("utf8"));
         return storeEntry(source.id, owner, repo, branch, pathName, compose);
       },
     });
@@ -1374,6 +1383,7 @@ export function createRepositoryService({
 
   /**
    * Fetch the compose file for a store entry, re-reading it from the source.
+   * Uses cached compose from refresh if available to avoid rate limiting.
    *
    * Returns { ok: true, compose, entry } or { ok: false, reason }.
    */
@@ -1387,6 +1397,13 @@ export function createRepositoryService({
     if (!entry) {
       return { ok: false, reason: "not_found" };
     }
+    // Try cache first
+    const cache = composeCache.get(sourceId);
+    if (cache && cache.has(appId)) {
+      const cachedText = cache.get(appId);
+      return { ok: true, compose: Buffer.from(cachedText, "utf8"), entry };
+    }
+    // Fall back to fetching
     const resolved = parseStoreUrl(source.url);
     if (!resolved) {
       return { ok: false, reason: "invalid_url" };

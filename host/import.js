@@ -113,7 +113,8 @@ export function createImportService({
       const network = permissions && isPlainObject(permissions.network) ? permissions.network : null;
       if (network && network.outbound === true) outbound = true;
       if (Array.isArray(network?.inboundPorts)) {
-        for (const port of network.inboundPorts) {
+        for (const entry of network.inboundPorts) {
+          const port = typeof entry === "number" ? entry : entry.hostPort;
           if (Number.isInteger(port) && port >= 1 && port <= 65535) inboundPorts.add(port);
         }
       }
@@ -198,7 +199,9 @@ export function createImportService({
           reason: "store_not_configured",
         };
       }
-      if (!isPlainObject(store) || typeof store.sourceId !== "string" || typeof store.app !== "string") {
+      // Accept both sourceId and source (for compatibility)
+      const sourceId = store.sourceId ?? store.source;
+      if (!isPlainObject(store) || typeof sourceId !== "string" || typeof store.app !== "string") {
         return {
           ok: false,
           status: 400,
@@ -206,26 +209,29 @@ export function createImportService({
           reason: "invalid_store",
         };
       }
-      const fetched = await repository.getStoreCompose(store.sourceId, store.app);
+      const fetched = await repository.getStoreCompose(sourceId, store.app);
       if (!fetched.ok) {
+        const reason =
+          fetched.reason === "not_found" ? "store_not_configured" : "store_fetch_failed";
         audit.record({
           actor,
           action: "apps.import.preview",
           object: "preview",
           decision: "denied",
-          reason: "store_fetch_failed",
+          reason,
         });
         return {
           ok: false,
           status: 400,
           error: "invalid_input",
-          reason: "store_fetch_failed",
+          reason,
           detail: fetched.detail ?? null,
         };
       }
-      compose = fetched.compose;
+      compose = fetched.compose.toString("utf8");
       if (typeof appId !== "string" || appId.length === 0) {
-        resolvedAppId = store.app;
+        // Convert to lowercase to match APP_ID pattern
+        resolvedAppId = store.app.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
       }
     }
 

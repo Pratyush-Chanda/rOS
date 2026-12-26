@@ -12,6 +12,10 @@
  * paths within that root:
  *
  *   { "home-alice": ["notes.txt", "docs/readme.md"] }
+ *
+ * At most 1000 entries per user across all roots. Listing drops entries
+ * that no longer exist or that the user can no longer read (checked through
+ * the broker).
  */
 
 import crypto from "node:crypto";
@@ -20,6 +24,9 @@ import path from "node:path";
 
 import { API_PREFIX, json } from "./routes.js";
 import { canonicalisePath } from "./storage.js";
+
+/** Maximum starred entries per user across all roots. */
+export const MAX_STARRED_ENTRIES = 1000;
 
 /**
  * Create the starred-items service.
@@ -30,11 +37,11 @@ export function createStarredService({ stateDir, storage, grants, appIdentity, u
   const userStateDir = path.join(stateDir, "user-state");
 
   function starredFilePath(userId) {
-    return path.join(userStateDir, `${userId}.starred.json`);
+    return path.join(userStateDir, userId, "starred.json");
   }
 
-  async function ensureUserStateDir() {
-    await fs.mkdir(userStateDir, { recursive: true, mode: 0o700 });
+  async function ensureUserStateDir(userId) {
+    await fs.mkdir(path.join(userStateDir, userId), { recursive: true, mode: 0o700 });
   }
 
   async function readStarred(userId) {
@@ -48,10 +55,10 @@ export function createStarredService({ stateDir, storage, grants, appIdentity, u
   }
 
   async function writeStarred(userId, data) {
-    await ensureUserStateDir();
+    await ensureUserStateDir(userId);
     const temp = path.join(
-      userStateDir,
-      `.${userId}.tmp.${process.pid}.${crypto.randomBytes(8).toString("hex")}.json`,
+      path.join(userStateDir, userId),
+      `.starred.tmp.${process.pid}.${crypto.randomBytes(8).toString("hex")}.json`,
     );
     await fs.writeFile(temp, JSON.stringify(data, null, 2), "utf8");
     await fs.rename(temp, starredFilePath(userId));
@@ -61,6 +68,15 @@ export function createStarredService({ stateDir, storage, grants, appIdentity, u
     const data = await readStarred(userId);
     const paths = data[rootId];
     return Array.isArray(paths) ? [...paths] : [];
+  }
+
+  async function countTotalStarred(userId) {
+    const data = await readStarred(userId);
+    let total = 0;
+    for (const paths of Object.values(data)) {
+      if (Array.isArray(paths)) total += paths.length;
+    }
+    return total;
   }
 
   async function setStarredPaths(userId, rootId, paths) {
@@ -122,6 +138,13 @@ export function createStarredService({ stateDir, storage, grants, appIdentity, u
     if (!auth.ok) {
       record(user, "storage.star", `${rootId}/${relativePath}`, "denied", auth.body?.reason ?? "unknown");
       return { ok: false, status: auth.status, body: auth.body };
+    }
+
+    // Check total starred entries cap
+    const total = await countTotalStarred(user);
+    if (total >= MAX_STARRED_ENTRIES) {
+      record(user, "storage.star", `${rootId}/${relativePath}`, "denied", "max_entries_exceeded");
+      return { ok: false, status: 400, body: { error: "invalid_input", reason: "max_entries_exceeded" } };
     }
 
     await starPath(user, rootId, relativePath);

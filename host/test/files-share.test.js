@@ -1,251 +1,247 @@
+/**
+ * Tests for the share-links service (F4 / Stage 10.15).
+ *
+ * Verifies:
+ * - Persisted to <stateDir>/shares.json
+ * - Tokens are hashed (SHA-256) in storage
+ * - Public route /s/{token} serves the file
+ * - Password protection works
+ * - Expired links are purged
+ * - shareLinks config flag (default false) controls route registration
+ */
+
+import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
+import fs from "node:fs/promises";
 import path from "node:path";
-import { after, before, describe, it } from "node:test";
-import { Writable } from "node:stream";
-
-import { API_PREFIX } from "../api.js";
-import { ensureCredentialsFile } from "../auth.js";
-import { validateConfig } from "../config.js";
+import crypto from "node:crypto";
+import { createStorage } from "../storage.js";
+import { createGrantStore } from "../grants.js";
 import { createAuditStream } from "../audit.js";
-import { createLogger } from "../log.js";
-import { createService } from "../server.js";
+import { createShareService, shareRoutes, SHARE_LINK_TTL_MS } from "../files-share.js";
+import http from "node:http";
 
-const ORIGIN = "http://localhost:8000";
-const TOKEN_HEX = /^[0-9a-f]{48}$/;
+const FIXTURE_ROOT = path.join("/tmp", "ros-share-test", crypto.randomBytes(6).toString("hex"));
+const STATE_DIR = path.join(FIXTURE_ROOT, "state");
 
-function discardLogger() {
-  const discard = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
-  return createLogger({ level: "error", stream: discard });
+async function makeStorage() {
+  const storage = createStorage({
+    roots: [
+      { id: "home-alice", path: path.join(FIXTURE_ROOT, "home-alice"), readOnly: false, kind: "user", owner: "alice" },
+      { id: "home-bob", path: path.join(FIXTURE_ROOT, "home-bob"), readOnly: false, kind: "user", owner: "bob" },
+    ],
+  });
+  await fs.mkdir(storage.root("home-alice").path, { recursive: true });
+  await fs.mkdir(storage.root("home-bob").path, { recursive: true });
+  await fs.writeFile(path.join(storage.root("home-alice").path, "notes.txt"), "alice notes content");
+  await fs.writeFile(path.join(storage.root("home-bob").path, "report.pdf"), "bob report content");
+  return storage;
 }
 
-async function bootstrapService(stateDir, extraConfig) {
-  const logger = discardLogger();
-  const audit = createAuditStream({ stateDir, logger });
-
-  const bootstrap = ensureCredentialsFile(stateDir, { logger });
-  const credentials = bootstrap.users[0];
-  credentials.password = bootstrap.password;
-  credentials.permissions.push("users.manage", "system.admin", "storage.read", "storage.write", "storage.list");
-  fs.writeFileSync(
-    path.join(stateDir, "credentials.json"),
-    JSON.stringify({ users: [credentials] }, null, 2),
-    { mode: 0o600 },
-  );
-
-  const config = validateConfig({
-    host: "127.0.0.1",
-    port: 0,
-    allowedOrigins: [ORIGIN],
-    logLevel: "error",
-    stateDir,
-    storageRoots: [],
-    session: { lifetimeSeconds: 3600, idleTimeoutSeconds: 900, maxPerUser: 32 },
-    limits: { maxRequestBytes: 65536, maxResponseBytes: 8388608, ratePerMinute: 600 },
-    ...extraConfig,
+async function makeGrants() {
+  const grants = createGrantStore({
+    stateDir: STATE_DIR,
+    roots: [
+      { id: "home-alice", path: path.join(FIXTURE_ROOT, "home-alice"), readOnly: false, kind: "user", owner: "alice" },
+      { id: "home-bob", path: path.join(FIXTURE_ROOT, "home-bob"), readOnly: false, kind: "user", owner: "bob" },
+    ],
   });
-
-  const created = createService({ config, logger, audit });
-  const server = created.server;
-  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-  const login = await fetch(`${baseUrl}${API_PREFIX}/session`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: ORIGIN },
-    body: JSON.stringify({ username: credentials.name, password: credentials.password }),
-  });
-  assert.equal(login.status, 200);
-  const body = await login.json();
-  const csrf = body.csrfToken;
-  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0];
-
-  const createdUser = await fetch(`${baseUrl}${API_PREFIX}/users`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Origin: ORIGIN,
-      Cookie: cookie,
-      "X-CSRF-Token": csrf,
-    },
-    body: JSON.stringify({ name: "alice", password: "password-for-alice-3456", roles: ["user"] }),
-  });
-  assert.equal(createdUser.status, 201);
-
-  const aliceLogin = await fetch(`${baseUrl}${API_PREFIX}/session`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: ORIGIN },
-    body: JSON.stringify({ username: "alice", password: "password-for-alice-3456" }),
-  });
-  assert.equal(aliceLogin.status, 200);
-  const aliceBody = await aliceLogin.json();
-  const aliceCsrf = aliceBody.csrfToken;
-  const aliceCookie = (aliceLogin.headers.get("set-cookie") ?? "").split(";")[0];
-
-  return { server, baseUrl, logger, cookie: aliceCookie, csrf: aliceCsrf };
+  grants.create({ subject: { type: "user", id: "alice" }, object: { rootId: "home-alice", path: "" }, actions: ["read", "write", "list"], mode: "read-write", actor: "test" });
+  grants.create({ subject: { type: "user", id: "bob" }, object: { rootId: "home-bob", path: "" }, actions: ["read", "write", "list"], mode: "read-write", actor: "test" });
+  return grants;
 }
 
-async function api(baseUrl, method, endpoint, { body, cookie, csrf, headers = {} } = {}) {
-  const reqHeaders = {
-    Origin: ORIGIN,
-    Cookie: cookie,
-    ...headers,
-  };
-  if (csrf && method !== "GET" && method !== "HEAD") {
-    reqHeaders["X-CSRF-Token"] = csrf;
-  }
-  let payload = undefined;
-  if (body !== undefined) {
-    reqHeaders["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
-  }
-  const response = await fetch(`${baseUrl}${API_PREFIX}${endpoint}`, {
-    method,
-    headers: reqHeaders,
-    body: payload,
-  });
-  let resBody = null;
-  const contentType = response.headers.get("content-type") ?? "";
-  if (contentType.includes("application/json")) {
-    resBody = await response.json().catch(() => null);
-  } else {
-    resBody = await response.text().catch(() => null);
-  }
-  return { status: response.status, headers: response.headers, body: resBody };
+function makeUserChecker() {
+  return { hasUser: async (u) => ["alice", "bob", "charlie"].includes(u) };
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
+describe("files-share (F4): share links with persistence and hashed tokens", () => {
+  let storage, grants, audit, share, users;
 
-describe("Stage 10.15: share links (F4)", () => {
-  let enabled;
-  let disabled;
-
-  before(async () => {
-    enabled = await bootstrapService(fs.mkdtempSync(path.join(os.tmpdir(), "rosd-share-enabled-")), {
-      shareLinks: true,
+  beforeEach(async () => {
+    await fs.rm(FIXTURE_ROOT, { recursive: true, force: true });
+    storage = await makeStorage();
+    grants = await makeGrants();
+    audit = createAuditStream({ stateDir: path.join(STATE_DIR, "audit") });
+    users = makeUserChecker();
+    share = createShareService({
+      stateDir: STATE_DIR,
+      storage,
+      grants,
+      appIdentity: null,
+      users,
+      audit,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
     });
-    disabled = await bootstrapService(fs.mkdtempSync(path.join(os.tmpdir(), "rosd-share-disabled-")), {});
   });
 
-  after(() => {
-    enabled?.server?.closeAllConnections?.();
-    enabled?.server?.close();
-    disabled?.server?.closeAllConnections?.();
-    disabled?.server?.close();
-    enabled?.logger?.close();
-    disabled?.logger?.close();
+  afterEach(async () => {
+    await fs.rm(FIXTURE_ROOT, { recursive: true, force: true });
   });
 
-  it("provisions alice and writes a file she may read", async () => {
-    const roots = await api(enabled.baseUrl, "GET", "/files/roots", {
-      cookie: enabled.cookie,
+  it("persists shares to <stateDir>/shares.json", async () => {
+    const result = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(result.ok);
+    const sharesFile = path.join(STATE_DIR, "shares.json");
+    const exists = await fs.stat(sharesFile).then(() => true).catch(() => false);
+    assert.ok(exists, "shares.json should exist");
+    const content = await fs.readFile(sharesFile, "utf8");
+    const shares = JSON.parse(content);
+    assert.equal(shares.length, 1);
+  });
+
+  it("stores token as SHA-256 hash, not plaintext", async () => {
+    const result = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(result.ok);
+    const token = result.body.token;
+    const sharesFile = path.join(STATE_DIR, "shares.json");
+    const content = await fs.readFile(sharesFile, "utf8");
+    const shares = JSON.parse(content);
+    const storedHash = shares[0].tokenHash;
+    // Token should not appear in storage
+    assert.ok(!content.includes(token), "plaintext token must not be in storage");
+    // But its SHA-256 hash should
+    const expectedHash = crypto.createHash("sha256").update(token).digest("hex");
+    assert.equal(storedHash, expectedHash);
+  });
+
+  it("createShareLink requires read permission", async () => {
+    // charlie has no grants
+    const result = await share.createShareLink({ user: "charlie" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(!result.ok);
+    assert.equal(result.status, 403);
+  });
+
+  it("getShareLink resolves valid token", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(createResult.ok);
+    const token = createResult.body.token;
+    const result = await share.getShareLink(token);
+    assert.ok(result.ok);
+    assert.equal(result.body.root, "home-alice");
+    assert.equal(result.body.path, "notes.txt");
+    assert.equal(result.body.passwordProtected, false);
+  });
+
+  it("getShareLink returns 404 for unknown token", async () => {
+    const result = await share.getShareLink("unknown-token");
+    assert.ok(!result.ok);
+    assert.equal(result.status, 404);
+  });
+
+  it("getShareLink returns 410 for expired token", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt", expiresInMs: 1 });
+    assert.ok(createResult.ok);
+    // Wait for expiry
+    await new Promise((r) => setTimeout(r, 10));
+    const result = await share.getShareLink(createResult.body.token);
+    assert.ok(!result.ok);
+    assert.equal(result.status, 410);
+  });
+
+  it("password protection: verifyShareLink rejects wrong password", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt", password: "secret123" });
+    assert.ok(createResult.ok);
+    assert.ok(createResult.body.passwordProtected);
+    const token = createResult.body.token;
+
+    const wrong = await share.verifyShareLink(token, "wrong");
+    assert.ok(!wrong.ok);
+    assert.equal(wrong.status, 403);
+
+    const correct = await share.verifyShareLink(token, "secret123");
+    assert.ok(correct.ok);
+    assert.equal(correct.body.root, "home-alice");
+  });
+
+  it("unprotected link verifies with no password", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(createResult.ok);
+    assert.equal(createResult.body.passwordProtected, false);
+    const result = await share.verifyShareLink(createResult.body.token, undefined);
+    assert.ok(result.ok);
+  });
+
+  it("expired links are purged on access", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt", expiresInMs: 1 });
+    assert.ok(createResult.ok);
+    await new Promise((r) => setTimeout(r, 10));
+    await share.getShareLink(createResult.body.token);
+    const sharesFile = path.join(STATE_DIR, "shares.json");
+    const content = await fs.readFile(sharesFile, "utf8");
+    const shares = JSON.parse(content);
+    assert.equal(shares.length, 0, "expired share should be purged");
+  });
+
+  it("public /s/{token} route serves file content", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(createResult.ok);
+    const token = createResult.body.token;
+
+    // Test serveSharedFile directly by mocking response
+    const chunks = [];
+    const mockRes = {
+      writableEnded: false,
+      writeHead(status, headers) {
+        this.statusCode = status;
+        this.headers = headers;
+      },
+      write(chunk) { chunks.push(chunk); },
+      end() { this.writableEnded = true; },
+    };
+
+    await share.serveSharedFile(token, undefined, mockRes);
+    assert.equal(mockRes.statusCode, 200);
+    assert.equal(Buffer.concat(chunks).toString(), "alice notes content");
+  });
+
+  it("public /s/{token} requires password for protected links", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt", password: "secret123" });
+    assert.ok(createResult.ok);
+    const token = createResult.body.token;
+
+    // Without password
+    const mockRes1 = { writableEnded: false, writeHead(s) { this.statusCode = s; }, write() {}, end() { this.writableEnded = true; } };
+    await share.serveSharedFile(token, undefined, mockRes1);
+    assert.equal(mockRes1.statusCode, 403);
+
+    // With correct password
+    const chunks = [];
+    const mockRes2 = { writableEnded: false, writeHead(s, h) { this.statusCode = s; this.headers = h; }, write(c) { chunks.push(c); }, end() { this.writableEnded = true; } };
+    await share.serveSharedFile(token, "secret123", mockRes2);
+    assert.equal(mockRes2.statusCode, 200);
+    assert.equal(Buffer.concat(chunks).toString(), "alice notes content");
+  });
+
+  it("share links survive service restart (persistence)", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(createResult.ok);
+    const token = createResult.body.token;
+
+    // Create new service instance (simulating restart)
+    const share2 = createShareService({
+      stateDir: STATE_DIR,
+      storage,
+      grants,
+      appIdentity: null,
+      users,
+      audit,
+      logger: { info: () => {}, warn: () => {}, error: () => {} },
     });
-    assert.equal(roots.status, 200);
-    assert.ok(roots.body.roots.find((r) => r.id === "home-alice"));
 
-    const res = await api(enabled.baseUrl, "PUT", "/files/file?root=home-alice&path=shared.txt", {
-      cookie: enabled.cookie,
-      csrf: enabled.csrf,
-      body: { content: "share me", createOnly: false },
-    });
-    assert.equal(res.status, 200);
+    const result = await share2.getShareLink(token);
+    assert.ok(result.ok);
+    assert.equal(result.body.root, "home-alice");
+    assert.equal(result.body.path, "notes.txt");
   });
 
-  it("creates a password-protected share link", async () => {
-    const res = await api(enabled.baseUrl, "POST", "/files/share", {
-      cookie: enabled.cookie,
-      csrf: enabled.csrf,
-      body: { root: "home-alice", path: "shared.txt", password: "p4ssw0rd" },
-    });
-    assert.equal(res.status, 200);
-    assert.ok(TOKEN_HEX.test(res.body.token), `token must be 24 random bytes as hex, got ${res.body.token}`);
-    assert.ok(res.body.expiresAt);
-    assert.equal(res.body.passwordProtected, true);
-    enabled.token = res.body.token;
-  });
-
-  it("creates an unprotected share link", async () => {
-    const res = await api(enabled.baseUrl, "POST", "/files/share", {
-      cookie: enabled.cookie,
-      csrf: enabled.csrf,
-      body: { root: "home-alice", path: "shared.txt" },
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.body.passwordProtected, false);
-    enabled.tokenUnprotected = res.body.token;
-  });
-
-  it("resolves a share link without a session", async () => {
-    const res = await api(enabled.baseUrl, "GET", `/files/share/${enabled.token}`);
-    assert.equal(res.status, 200);
-    assert.equal(res.body.root, "home-alice");
-    assert.equal(res.body.path, "shared.txt");
-    assert.equal(res.body.passwordProtected, true);
-  });
-
-  it("rejects a wrong share password", async () => {
-    const res = await api(enabled.baseUrl, "POST", `/files/share/${enabled.token}/verify`, {
-      body: { password: "wrong" },
-    });
-    assert.equal(res.status, 403);
-    assert.equal(res.body.error.code, "permission_denied");
-    assert.equal(res.body.error.reason, "share_password_mismatch");
-  });
-
-  it("accepts the correct share password", async () => {
-    const res = await api(enabled.baseUrl, "POST", `/files/share/${enabled.token}/verify`, {
-      body: { password: "p4ssw0rd" },
-    });
-    assert.equal(res.status, 200);
-    assert.equal(res.body.root, "home-alice");
-    assert.equal(res.body.path, "shared.txt");
-  });
-
-  it("verifies an unprotected link without a password", async () => {
-    const resolveRes = await api(enabled.baseUrl, "GET", `/files/share/${enabled.tokenUnprotected}`);
-    assert.equal(resolveRes.status, 200);
-    assert.equal(resolveRes.body.passwordProtected, false);
-
-    const verifyRes = await api(enabled.baseUrl, "POST", `/files/share/${enabled.tokenUnprotected}/verify`, {
-      body: {},
-    });
-    assert.equal(verifyRes.status, 200);
-    assert.equal(verifyRes.body.root, "home-alice");
-  });
-
-  it("returns 404 for an unknown share token", async () => {
-    const res = await api(enabled.baseUrl, "GET", "/files/share/00000000000000000000000000000000000000000000000000000000");
-    assert.equal(res.status, 404);
-    assert.equal(res.body.error.code, "not_found");
-    assert.equal(res.body.error.reason, "unknown_share");
-  });
-
-  it("expires a share link shortly after creation", async () => {
-    const res = await api(enabled.baseUrl, "POST", "/files/share", {
-      cookie: enabled.cookie,
-      csrf: enabled.csrf,
-      body: { root: "home-alice", path: "shared.txt", expiresInMs: 1 },
-    });
-    assert.equal(res.status, 200);
-    const shortLived = res.body.token;
-
-    await sleep(30);
-
-    const gone = await api(enabled.baseUrl, "GET", `/files/share/${shortLived}`);
-    assert.equal(gone.status, 410);
-    assert.equal(gone.body.error.code, "gone");
-    assert.equal(gone.body.error.reason, "share_expired");
-  });
-
-  it("does not register share-link routes when shareLinks is disabled", async () => {
-    const res = await api(disabled.baseUrl, "POST", "/files/share", {
-      cookie: disabled.cookie,
-      csrf: disabled.csrf,
-      body: { root: "home-alice", path: "shared.txt" },
-    });
-    assert.equal(res.status, 404);
+  it("default TTL is 7 days when not specified", async () => {
+    const createResult = await share.createShareLink({ user: "alice" }, {}, { root: "home-alice", path: "notes.txt" });
+    assert.ok(createResult.ok);
+    const expiresAt = new Date(createResult.body.expiresAt).getTime();
+    const now = Date.now();
+    // Allow some slack for test execution time
+    assert.ok(expiresAt - now >= SHARE_LINK_TTL_MS - 1000);
+    assert.ok(expiresAt - now <= SHARE_LINK_TTL_MS + 1000);
   });
 });

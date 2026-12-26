@@ -100,6 +100,7 @@ function errorEnvelope(body, requestId) {
   };
   if (typeof source.reason === "string") envelope.reason = source.reason;
   if (typeof source.detail === "string") envelope.detail = source.detail;
+  if (Array.isArray(source.detail)) envelope.detail = source.detail;
   if (typeof source.offset === "number") envelope.offset = source.offset;
   if (typeof source.index === "number") envelope.index = source.index;
   if (Array.isArray(source.results)) envelope.results = source.results;
@@ -285,6 +286,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     catalogue,
     stateDir: resolvedConfig.stateDir,
     logger: resolvedLogger,
+    fetchImpl: fetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined),
   });
   const tasks = createTasksService({
     stateDir: resolvedConfig.stateDir,
@@ -329,6 +331,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     audit: resolvedAudit,
     config: resolvedConfig,
     fetch: fetch ?? (typeof globalThis.fetch === "function" ? globalThis.fetch : undefined),
+    repository,
     now: resolvedNow,
     logger: resolvedLogger,
   });

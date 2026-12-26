@@ -47,6 +47,8 @@ function isInside(root, candidate) {
   return candidate.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
 }
 
+export { isInside };
+
 function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -55,7 +57,7 @@ function isPlainObject(value) {
  * Resolve the real path of an open file descriptor (Linux: /proc/self/fd/<fd>).
  * Returns null when the platform does not expose it.
  */
-async function fdPath(handle) {
+export async function fdPath(handle) {
   try {
     return await fs.readlink(`/proc/self/fd/${handle.fd}`);
   } catch {
@@ -71,7 +73,7 @@ async function fdPath(handle) {
  * between the check and the open, O_NOFOLLOW fails, and if a directory in the path was
  * swapped, the descriptor points outside the root and is rejected.
  */
-async function openInside(rootReal, absolute, flags) {
+export async function openInside(rootReal, absolute, flags) {
   let handle;
   try {
     handle = await fs.open(absolute, flags);
@@ -141,11 +143,15 @@ export function createStorage({ roots = [], logger = null } = {}) {
     if (targetStats?.isSymbolicLink()) return { ok: false, reason: "symlink_not_allowed" };
 
     // Resolve the parent directory to catch symlinked directories.
+    // When mustExist is false, a missing parent is not an error: the caller
+    // (e.g. mountsFor) will create the directory if needed. There is no
+    // symlink to escape through when the parent does not exist yet.
     const parent = canonical.relative ? path.dirname(absolute) : root.path;
-    const parentReal = await fs.realpath(parent).catch(() => null);
+    let parentReal = await fs.realpath(parent).catch(() => null);
     if (parentReal === null) {
       if (mustExist) return { ok: false, reason: "not_found" };
-      return { ok: false, reason: "parent_unavailable" };
+      // Parent does not exist yet: skip the symlink check and return the path.
+      return { ok: true, absolute, relative: canonical.relative, segments: canonical.segments, root };
     }
     if (!isInside(rootReal, parentReal)) return { ok: false, reason: "symlink_escape" };
 
@@ -641,6 +647,7 @@ export function createStorage({ roots = [], logger = null } = {}) {
 
   return {
     roots: () => roots.map((root) => ({ ...root })),
+    listRoots: () => roots.map((root) => ({ ...root })),
     root: (rootId) => byId.get(rootId) ?? null,
     addRoot,
     resolve,

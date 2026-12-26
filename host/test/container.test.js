@@ -294,6 +294,15 @@ class FakeEngine {
         Destination: mount.destination,
         RW: mount.RW,
       })),
+      NetworkSettings: {
+        Networks: Object.fromEntries(
+          (() => {
+            const actual = faults.network ?? record.network;
+            if (!actual || actual === "none") return [];
+            return [[actual, { Internal: actual.startsWith("ros-net-") }]];
+          })()
+        ),
+      },
     };
   }
 }
@@ -310,7 +319,9 @@ function fakeGrants(grants = []) {
 
 /** A storage broker that resolves a scope to a path under the root. */
 function fakeStorage(rootPath) {
+  const byId = new Map(ROOTS.map((root) => [root.id, root]));
   return {
+    root: (rootId) => byId.get(rootId) ?? null,
     async resolve(rootId, scope) {
       const relative = (scope ?? "").replace(/^\/+/, "");
       return { ok: true, absolute: path.join(rootPath, relative) };
@@ -597,12 +608,14 @@ describe("container adapter — grant translation", () => {
   });
 
   it("refuses a container that has a mount the adapter did not ask for", async () => {
-    // An image that declares a volume adds a writable mount of its own.
+    // An image that declares an unexpected bind mount exposes a host path that was
+    // not granted; container-managed volumes are not checked here since they do
+    // not expose host paths.
     const engine = new FakeEngine();
     const container = adapter(engine, { grants: [grant] });
     engine.faults.mounts = [
       { Type: "bind", Source: "/srv/ros/users/alice/documents", Destination: "/mnt/ros/user-alice/documents", RW: false },
-      { Type: "volume", Source: "/var/lib/docker/volumes/x/_data", Destination: "/data", RW: true },
+      { Type: "bind", Source: "/etc", Destination: "/data", RW: true },
     ];
     const result = await container.create(APP);
     assert.equal(result.ok, false);

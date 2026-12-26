@@ -83,7 +83,7 @@ export function createGrantStore({
    * Validate and create a grant.
    * Returns { ok: true, grant } or { ok: false, reason }.
    */
-  function create({ subject, object, actions, mode, reason = null, actor = null }) {
+  function create({ subject, object, actions, mode, containerPath = null, reason = null, actor = null }) {
     if (!isPlainObject(subject) || !SUBJECT_TYPES.includes(subject.type)) {
       return { ok: false, reason: "invalid_subject" };
     }
@@ -138,7 +138,7 @@ export function createGrantStore({
     const grant = {
       id: randomUUID(),
       subject: { type: subject.type, id: subject.id },
-      object: { rootId: root.id, path: scope },
+      object: { rootId: root.id, path: scope, containerPath },
       actions: unique,
       mode,
       reason: typeof reason === "string" && reason ? reason : null,

@@ -1161,7 +1161,8 @@ export function createRoutes(ctx) {
             : isPlainObject(body?.store)
               ? body.store
               : null;
-        if (compose === null) {
+        // Allow either a direct compose string OR a store source (which fetches compose server-side)
+        if (compose === null && !store) {
           return json({ error: "invalid_input", reason: "invalid_compose" }, 400);
         }
         const result = await importService.preview(actor, compose, appId, store);

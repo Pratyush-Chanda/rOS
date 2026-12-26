@@ -359,8 +359,8 @@ describe("compose translateCompose", () => {
       );
       assert.equal(result.ok, true);
       assert.deepEqual(result.services[0].manifest.permissions.network.inboundPorts, [
-        8080,
-        9090,
+        { hostPort: 8080, containerPort: 80 },
+        { hostPort: 9090, containerPort: 443 },
       ]);
     });
 
@@ -371,8 +371,8 @@ describe("compose translateCompose", () => {
       );
       assert.equal(result.ok, true);
       assert.deepEqual(result.services[0].manifest.permissions.network.inboundPorts, [
-        8080,
-        9090,
+        { hostPort: 8080, containerPort: 80 },
+        { hostPort: 9090, containerPort: 443 },
       ]);
     });
 
@@ -432,7 +432,7 @@ describe("compose translateCompose", () => {
       );
       assert.equal(result.ok, true);
       assert.deepEqual(result.services[0].manifest.permissions.storage, [
-        { root: "appdata", path: "db", access: "read-only" },
+        { root: "appdata", path: "db", access: "read-only", containerPath: null },
       ]);
     });
 
@@ -443,7 +443,7 @@ describe("compose translateCompose", () => {
       );
       assert.equal(result.ok, true);
       assert.deepEqual(result.services[0].manifest.permissions.storage, [
-        { root: "appdata", path: "", access: "read-write" },
+        { root: "appdata", path: "", access: "read-write", containerPath: null },
       ]);
     });
 
@@ -631,10 +631,10 @@ describe("compose translateCompose", () => {
       assert.equal(result.services[0].manifest.id, "app");
       assert.equal(result.services[0].manifest.runtime.kind, "oci");
       assert.deepEqual(result.services[0].manifest.permissions.storage, [
-        { root: "appdata", path: "db", access: "read-write" },
+        { root: "appdata", path: "db", access: "read-write", containerPath: null },
       ]);
       assert.deepEqual(result.services[0].manifest.permissions.network.inboundPorts, [
-        8080,
+        { hostPort: 8080, containerPort: 80 },
       ]);
     });
   });

@@ -361,7 +361,7 @@ describe("service", () => {
     assert.equal(resultBody.manifests[0].manifest.runtime.kind, "oci");
     assert.equal(resultBody.manifests[0].manifest.runtime.image, "nginx@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
     const ports = resultBody.manifests[0].manifest.permissions.network.inboundPorts;
-    assert.deepEqual(ports, [8080]);
+    assert.deepEqual(ports, [{ hostPort: 8080, containerPort: 80 }]);
   });
 
   it("refuses an executable Compose tag over HTTP", async () => {

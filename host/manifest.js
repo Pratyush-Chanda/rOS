@@ -279,7 +279,7 @@ function validatePermissions(permissions, runtime) {
         if (!canonical.ok) return { ok: false, reason: canonical.reason };
         scope = canonical.relative;
       }
-      storage.push({ root: request.root, path: scope, access });
+      storage.push({ root: request.root, path: scope, access, containerPath: request.containerPath ?? null });
     }
   }
 
@@ -298,11 +298,19 @@ function validatePermissions(permissions, runtime) {
       if (!Array.isArray(permissions.network.inboundPorts)) {
         return { ok: false, reason: "invalid_permissions" };
       }
-      for (const port of permissions.network.inboundPorts) {
+      const seen = new Set();
+      for (const entry of permissions.network.inboundPorts) {
+        const port = typeof entry === "number" ? entry : Number(entry.hostPort);
+        const containerPort = typeof entry === "number" ? entry : Number(entry.containerPort ?? entry.hostPort);
         if (!Number.isInteger(port) || port < 1 || port > 65535) {
           return { ok: false, reason: "invalid_permission_port" };
         }
-        network.inboundPorts.push(port);
+        if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535) {
+          return { ok: false, reason: "invalid_permission_port" };
+        }
+        if (seen.has(String(port))) continue;
+        seen.add(String(port));
+        network.inboundPorts.push({ hostPort: port, containerPort });
       }
     }
   }
@@ -381,6 +389,7 @@ export function permissionRequests(manifest) {
       root: entry.root,
       path: entry.path ?? "",
       access: entry.access,
+      containerPath: entry.containerPath ?? null,
       enforceable: true,
     });
   }
@@ -394,12 +403,16 @@ export function permissionRequests(manifest) {
       enforceable: false,
     });
   }
-  for (const port of network.inboundPorts ?? []) {
+  for (const entry of network.inboundPorts ?? []) {
+    const port = typeof entry === "number" ? entry : Number(entry.hostPort);
+    const containerPort = typeof entry === "number" ? entry : Number(entry.containerPort ?? entry.hostPort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
     requests.push({
       key: `network:inbound:${port}`,
       kind: "network",
       access: "inbound",
       port,
+      containerPort,
       outbound: false,
       enforceable: true,
     });
