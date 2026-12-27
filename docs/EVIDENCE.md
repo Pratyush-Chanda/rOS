@@ -86,3 +86,25 @@ Real output (last lines):
 ```
 
 Result: 742 pass, 0 fail, 115 suites. This is the pre-Phase-F baseline.
+
+### S1 — Full suite after SPEC saved (current baseline for Phase C)
+
+Item: S1 (run the full host suite to get the real current check count before fixing Stage 10 defects).
+
+Command: `node --test host/test/*.test.js` (glob form required on this Node version).
+
+Real output (last lines):
+
+```
+  ✔ compose YAML hardening (77.249192ms)
+ℹ tests 801
+ℹ suites 120
+ℹ pass 801
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 29840.764658
+```
+
+Result: 801 pass, 0 fail, 120 suites. Current baseline before Phase C fixes.

@@ -125,10 +125,9 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [ ] STOP (no features beyond this prompt)
 
 ## Round three (Phase S-F-L-D-B-U-Z, unticked until DONE per item)
-- [x] S1 Save PART A and PART B to docs/SPEC.md. Commit. Push. — 8dccca8
-- [x] S2 Run the full suite and record the real result in EVIDENCE.md. — 056e80b
-- [x] S3 In PROGRESS.md: untick R3.11; add Round three section; for ab26167/fdf9668 tick nothing yet. — 056e80b
-- [x] S4 In docs/FINAL_REPORT.md add DRAFT line; resolve Podman contradiction in DECISIONS.md. — 056e80b
+- [x] S1 Run the full suite; record the real result in EVIDENCE.md. — (this commit)
+- [x] S2 Reconcile docs/PROGRESS.md with reality; add new SPEC item ids unticked. — (this commit)
+- [ ] S3 Add "(DRAFT - rewritten in Phase Z)" at the top of docs/FINAL_REPORT.md.
 - [x] F1 Binary-safe, disk-spooled, resumable uploads (host/files-upload.js; storage.writeFromFile) — 8061c9c
 - [x] F2 Bulk operations that continue (host/files-bulk.js; per-item results, no break) — dcb65bb
 - [x] F3 Starred items in rosd state (<stateDir>/user-state/<userId>/starred.json) — dcb65bb
@@ -163,4 +162,50 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 - [ ] U6 Stage 10 completion tag per A5 (10.1-10.18, B1-B8, U1-U5)
 - [ ] Z1 Rewrite docs/FINAL_REPORT.md honestly from scratch
 - [ ] Z2 Make PROGRESS.md, STATUS.md, PLAN.md, API.md, HOST_SERVICE.md agree; run A3 self-checks
+- [ ] Z3 Commit, push main, push tags, git fetch && git status -sb in sync; STOP
+
+----------------------------------------------------------------------
+Round four (Phase S-C-L-D-B-U-E-Z per round-four SPEC, unticked until DONE per item)
+
+## Phase C — Fix data-integrity and share-link defects
+- [ ] C1 Make all file I/O byte-exact; add real streaming downloads
+- [ ] C2 Rewrite share-link public access
+- [ ] C3 Upload-session cleanup task
+- [ ] C4 Security self-review of C1-C3 recorded in DECISIONS.md
+
+## Phase L — Complete the live acceptance (L1 follow-ups)
+- [ ] L2 Run ROS_LIVE_ACCEPTANCE=1 again after C1-C3 and fix the record
+
+## Phase D — Desktop: Apps (Stage 8 and Stage 9 UI)
+- [ ] D8 Stage 8 completion: security self-review and tag per A5
+- [ ] D9 Stage 9 completion: security self-review and tag per A5
+- [ ] D10 "Update available": digest comparison and chip in Applications window
+
+## Phase B — Stage 10 backend (remaining)
+- [ ] B1 Internal sharing (10.14): share with another user, Shared with me listing, revocation
+- [ ] B2 WebDAV (10.16; webdav flag default false; host/webdav.js; app passwords)
+- [ ] B3 Per-user backup and restore (10.17): user-scoped routes, restore never overwrites
+- [ ] B4 Live symlink test (10.18; ROS_LIVE_SYMLINKS=1; real container symlink-swap race)
+- [ ] B5 Previews and thumbnails (10.13): safe headers, client-side thumbnails via canvas
+- [ ] B6 Review Files routes for consistent audit events and permission names; update docs/API.md
+
+## Phase U — Desktop: Files
+- [ ] U1 Broker-backed Files app: My files, Shared with me, Trash, Starred, Diskette
+- [ ] U2 Features: breadcrumb, typed path, upload/resume, download, multi-select, search, star, trash, quota bar, share dialog
+- [ ] U3 Previews: browser-native elements, sandboxed iframe PDF, canvas thumbnails, no inline HTML
+- [ ] U4 Touch, keyboard navigation, no raw ids, textContent only
+- [ ] U5 Browser harness checks for every Files-app feature; stubbed host and real host; no-host mode
+- [ ] U6 Stage 10 completion tag per A5
+
+## Phase E — Upgrades (after stage tags)
+- [ ] E1 Lost-update protection: expectedModifiedAt/If-Match ETag and 412 changed
+- [ ] E2 Security headers on every response from rosd
+- [ ] E3 CI: .github/workflows/ci.yml running host test suite
+- [ ] E4 Deployment: deploy/rosd.service, deploy/Containerfile, docs/INSTALL.md, README.md
+- [ ] E5 Folder download as ZIP streamed with Node built-ins only
+- [ ] E6 Audit viewer polish: filters and pagination in Administration window
+
+## Phase Z — Finish (only now)
+- [ ] Z1 Rewrite docs/FINAL_REPORT.md honestly from scratch
+- [ ] Z2 Make PROGRESS.md, STATUS.md, PLAN.md, API.md, HOST_SERVICE.md and README.md agree; run A3 self-checks
 - [ ] Z3 Commit, push main, push tags, git fetch && git status -sb in sync; STOP
