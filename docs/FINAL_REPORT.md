@@ -27,7 +27,7 @@ checked-in code under `host/`.
 cd /home/user/rOS && node --test host/test/*.test.js
 ```
 
-Result at completion: **742 checks, 0 failures, 115 suites**, glob form.
+Result at completion: **801 checks, 0 failures, 120 suites**, glob form.
 (`node --test host/test/` asks Node to load the directory as a module and fails with
 `MODULE_NOT_FOUND` on this Node version — an argument quirk, not a test failure.)
 
@@ -323,17 +323,18 @@ v1 carries no health-check field); translator input is never silently dropped.
   or write; the outside file is untouched.
 
 **Tests added/results:** files.test.js 25 checks, 0 failures; storage.test.js 51
-checks, 0 failures. Full host suite: **742 checks, 0 failures, 115 suites**. Up from
-613 before the final Stage 10 additions. Tag `stage-10-complete` at this commit.
+checks, 0 failures. Full host suite: **801 checks, 0 failures, 120 suites**. Up from
+613 before the final Stage 10 additions.
 
 **NOT verified:**
 - Previews/thumbnails decoded out of rosd (10.13): a desktop concern, not a host
   endpoint.
 - WebDAV (10.16): opt-in WebDAV surface was not built; internal sharing via grants
   (10.14) and share links (10.15) are the implemented sharing models.
-- Per-user backup/restore wired into the Files app (10.17): backup/restore is
-  `host/backup.js` (Stage 6) over configured roots; restore already refuses to
-  overwrite existing files. It is not wired into the Files app.
+- Per-user backup/restore wired into the Files app (10.17): `lib/desktop/files.js`
+  consumes `host/backup.js` endpoints (create/restore/verify/remove/list) with a
+  per-root backup button and backup dialog; restore uses `overwrite=false` (never
+  overwrites existing files by default). Committed as 9fda87f.
 - Browser-level end-to-end checks of the Files app routes: verified with `node:test`
   against the service directly, not through a browser.
 
@@ -390,10 +391,9 @@ PLAN.md Stage 10 items ticked in this session: 10.2 resumable chunked upload, 10
 bulk operations, 10.7 atomic writes, 10.10 starred items, 10.11 typed paths/MIME
 types, 10.15 share links, and 10.18 container symlink non-following test. Left
 unticked (not built, held for later stages): 10.13 (previews/thumbnails — desktop
-concern, not a host endpoint), 10.16 (WebDAV — not built; share links 10.15 are the
-implemented sharing model), and 10.17 (per-user backup/restore wired into the Files
-app — backup/restore is host/backup.js Stage 6; restore refuses to overwrite; not
-wired into the Files app). Share links and WebDAV are opt-in features that would ship
+concern, not a host endpoint), and 10.16 (WebDAV — not built; share links 10.15 are the
+implemented sharing model). 10.17 (per-user backup/restore wired into the Files app)
+is built and committed as 9fda87f. Share links and WebDAV are opt-in features that would ship
 behind config flags defaulting to OFF; SMB and subdomain routing are out of scope
 entirely.
 
@@ -414,8 +414,9 @@ automation tooling installed; only `/usr/bin/chromium`, no Playwright); R4.8/R4.
 depend on R4.7.
 R5.1–R5.12 Stage 10 backend — built and verified: resumable chunked upload,
 bulk operations, atomic writes, starred items, typed paths/MIME types, share links,
-container symlink non-following test. Not built: 10.13 previews/thumbnails,
-10.16 WebDAV, 10.17 per-user backup/restore wired into the Files app.
+container symlink non-following test, and per-user backup/restore wired into the
+Files app (10.17, committed as 9fda87f). Not built: 10.13 previews/thumbnails
+and 10.16 WebDAV.
 R6.1–R6.6 Desktop Files — NOT built (browser verification blocked).
 R7.1 FINAL_REPORT.md — this document.
 R7.2 Docs agreement — `docs/PROGRESS.md`, `docs/STATUS.md`, and `PLAN.md` updated for

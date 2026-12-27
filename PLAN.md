@@ -621,7 +621,7 @@ overwrites existing files, and a container symlink non-following test.
 - [x] 10.14 Internal sharing via grants
 - [x] 10.15 Expiring/password-protected share links (opt-in)
 - [ ] 10.16 WebDAV (opt-in, SMB deferred)
-- [ ] 10.17 Per-user backup/restore (restore never overwrites existing files)
+- [x] 10.17 Per-user backup/restore (restore never overwrites existing files) — wired into the browser Files app: `lib/desktop/files.js` consumes `host/backup.js` endpoints (create/restore/verify/remove/list) with a per-root backup button and backup dialog; restore uses `overwrite=false` (never overwrites existing files by default). Committed as 9fda87f.
 - [x] 10.18 Container symlink non-following test
 - [x] Stage 10 security self-review
 - [x] Stage 10 exit criteria pass (implemented scope verified); tag commit stage-10-complete
@@ -649,7 +649,6 @@ Tests: `node --test host/test/*.test.js` — 742 checks, 0 failures (115 suites)
 Not verified in this stage:
 - Previews/thumbnails decoded out of rosd (10.13): thumbnailing is a desktop concern, not a host endpoint.
 - WebDAV (10.16): opt-in WebDAV surface was not built; internal sharing via grants (10.14) and share links (10.15) are the implemented sharing models.
-- Per-user backup/restore that never overwrites existing files (10.17): backup/restore is `host/backup.js` (Stage 6) over configured roots; restore already refuses to overwrite. It is not wired into the Files app.
 - Browser-level end-to-end checks of the Files app routes: verified with `node:test` against the service directly, not through a browser.
 
 Decisions deserving human review:
