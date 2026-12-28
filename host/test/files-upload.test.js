@@ -191,10 +191,13 @@ describe("F1: Binary-safe, disk-spooled, resumable uploads", () => {
     assert.equal(complete.body.path, "binary.bin");
     assert.equal(complete.body.size, full.length);
 
-    // Read back and compare SHA-256
-    const read = await api("GET", "/files/file?root=home-alice&path=binary.bin", { cookie: userCookie });
-    assert.equal(read.status, 200);
-    const readBack = Buffer.from(read.body.content, "latin1");
+    // Read back via the byte-exact content route and compare SHA-256.
+    // (GET /files/file no longer returns binary content — 415 not_text.)
+    const readRes = await fetch(`${baseUrl}${API_PREFIX}/files/content?root=home-alice&path=binary.bin`, {
+      headers: { Origin: ORIGIN, Cookie: userCookie },
+    });
+    assert.equal(readRes.status, 200, `read back failed: ${readRes.statusText}`);
+    const readBack = Buffer.from(await readRes.arrayBuffer());
     assert.equal(readBack.length, full.length);
     const actualSha = crypto.createHash("sha256").update(readBack).digest("hex");
     assert.equal(actualSha, expectedSha);

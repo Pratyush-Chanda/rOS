@@ -13,6 +13,8 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { createByteOps } from "./storage-bytes.js";
+
 /** Characters that are never allowed in a request path. */
 const FORBIDDEN = /[\u0000-\u001f\u007f]/;
 
@@ -113,6 +115,13 @@ export function createStorage({ roots = [], logger = null } = {}) {
       return null;
     }
   }
+
+  /** Look up a root configuration by id. */
+  function rootForId(rootId) {
+    return byId.get(rootId) ?? null;
+  }
+
+  const byteOps = createByteOps({ canonicalisePath, resolve, openInside, realRoot, rootForId });
 
   /**
    * Resolve a path inside a root.
@@ -230,43 +239,9 @@ export function createStorage({ roots = [], logger = null } = {}) {
     }
   }
 
-  /** Read a file inside a root as text. */
-  async function readText(rootId, input, { maxBytes = 1024 * 1024 } = {}) {
-    const resolved = await resolve(rootId, input, { mustExist: true });
-    if (!resolved.ok) return resolved;
-    const rootReal = await realRoot(resolved.root);
-    if (rootReal === null) return { ok: false, reason: "root_unavailable" };
-
-    const opened = await openInside(
-      rootReal,
-      resolved.absolute,
-      fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW,
-    );
-    if (!opened.ok) {
-      if (opened.reason === "open_failed") return { ok: false, reason: "not_found" };
-      return opened;
-    }
-    const { handle } = opened;
-    try {
-      const stats = await handle.stat();
-      if (!stats.isFile()) return { ok: false, reason: "not_a_file" };
-      if (stats.size > maxBytes) return { ok: false, reason: "too_large" };
-      // Read as latin1 so every byte 0-255 round-trips losslessly through the
-      // JSON `content` string (binary files are not corrupted by UTF-8 decoding).
-      const content = await handle.readFile("latin1");
-      return {
-        ok: true,
-        root: resolved.root,
-        path: resolved.relative,
-        content,
-        size: stats.size,
-        modifiedAt: stats.mtime.toISOString(),
-      };
-    } catch {
-      return { ok: false, reason: "not_found" };
-    } finally {
-      await handle.close();
-    }
+  /** Read a file inside a root as strict UTF-8 text. Delegates to storage-bytes. */
+  async function readText(rootId, input, opts) {
+    return byteOps.readText(rootId, input, opts);
   }
 
   /**
@@ -355,98 +330,9 @@ export function createStorage({ roots = [], logger = null } = {}) {
     };
   }
 
-  /**
-   * Publish an uploaded spool file into a writable root, atomically.
-   *
-   * Streams the source (spool) file into a temp file in the destination directory,
-   * fsyncs the file, renames it over the target (or hard-links for createOnly),
-   * and fsyncs the directory. Never converts bytes to a string, so binary files
-   * are preserved bit-for-bit. The final component is opened with O_NOFOLLOW so a
-   * symlink at the target path cannot be written through.
-   */
-  async function writeFromFile(rootId, input, sourcePath, { createOnly = false } = {}) {
-    const root = byId.get(rootId);
-    if (!root) return { ok: false, reason: "unknown_root" };
-    if (root.readOnly) return { ok: false, reason: "root_read_only" };
-
-    const resolved = await resolve(rootId, input, { mustExist: false });
-    if (!resolved.ok) return resolved;
-    if (!resolved.relative) return { ok: false, reason: "invalid_path" };
-
-    const rootReal = await realRoot(root);
-    if (rootReal === null) return { ok: false, reason: "root_unavailable" };
-
-    const target = resolved.absolute;
-    const directory = path.dirname(target);
-    const temp = path.join(
-      directory,
-      `.${path.basename(target)}.tmp.${process.pid}.${crypto.randomBytes(8).toString("hex")}`,
-    );
-
-    // Stream-copy the spool file into a temp file in the same directory, then fsync.
-    let inHandle;
-    let outHandle;
-    try {
-      inHandle = await fs.open(sourcePath, fs.constants.O_RDONLY);
-      outHandle = await fs.open(temp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW);
-    } catch {
-      await inHandle?.close().catch(() => {});
-      await outHandle?.close().catch(() => {});
-      await fs.unlink(temp).catch(() => {});
-      return { ok: false, reason: "write_failed" };
-    }
-
-    try {
-      // Stream in fixed-size chunks so memory stays constant regardless of file size.
-      const BUF_SIZE = 1024 * 1024;
-      const buf = Buffer.alloc(BUF_SIZE);
-      let bytesRead;
-      while ((bytesRead = (await inHandle.read(buf, 0, BUF_SIZE, null)).bytesRead) > 0) {
-        await outHandle.write(buf, 0, bytesRead);
-      }
-      await outHandle.sync(true);
-    } catch {
-      await inHandle.close().catch(() => {});
-      await outHandle.close().catch(() => {});
-      await fs.unlink(temp).catch(() => {});
-      return { ok: false, reason: "write_failed" };
-    } finally {
-      await inHandle.close().catch(() => {});
-      await outHandle.close().catch(() => {});
-    }
-
-    try {
-      if (createOnly) {
-        try {
-          await fs.link(temp, target);
-        } catch (error) {
-          await fs.unlink(temp).catch(() => {});
-          if (error.code === "EEXIST") return { ok: false, reason: "already_exists" };
-          return { ok: false, reason: "write_failed" };
-        }
-        await fs.unlink(temp).catch(() => {});
-      } else {
-        await fs.rename(temp, target);
-        const dirHandle = await fs.open(directory, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
-        try {
-          await dirHandle.sync();
-        } catch {
-          // Best effort.
-        }
-        await dirHandle.close().catch(() => {});
-      }
-    } catch {
-      await fs.unlink(temp).catch(() => {});
-      return { ok: false, reason: "write_failed" };
-    }
-
-    const stats = await fs.lstat(target).catch(() => null);
-    return {
-      ok: true,
-      root: resolved.root,
-      path: resolved.relative,
-      size: stats ? stats.size : 0,
-    };
+  /** Publish an uploaded spool file into a writable root, atomically. Delegates to storage-bytes. */
+  async function writeFromFile(rootId, input, sourcePath, opts) {
+    return byteOps.writeFromFile(rootId, input, sourcePath, opts);
   }
 
   /**
@@ -516,14 +402,13 @@ export function createStorage({ roots = [], logger = null } = {}) {
 
     const sameRoot = destRoot.id === root.id;
     if (!sameRoot) {
-      // Cross-root: copy then remove. Not atomic; a failure between the two
-      // steps can leave the entry in both places.
-      const content = await readText(rootId, canonicalFrom.relative);
-      if (!content.ok) return content;
-      const written = await writeText(destRoot.id, canonicalTo.relative, content.content, {
+      // Cross-root: byte-exact copy then remove. Not atomic; a failure between
+      // the two steps can leave the entry in both places.
+      const copied = await byteOps.copyFile(rootId, canonicalFrom.relative, canonicalTo.relative, {
         createOnly: true,
+        toRootId: destRoot.id,
       });
-      if (!written.ok) return written;
+      if (!copied.ok) return copied;
       const removed = await remove(rootId, canonicalFrom.relative);
       if (!removed.ok) return removed;
       return { ok: true, root: destination.root, path: destination.relative };
@@ -535,12 +420,11 @@ export function createStorage({ roots = [], logger = null } = {}) {
       if (error.code === "ENOENT" || error.code === "ENOTDIR") return { ok: false, reason: "not_found" };
       if (error.code === "EEXIST") return { ok: false, reason: "already_exists" };
       if (error.code === "EXDEV") {
-        const content = await readText(rootId, canonicalFrom.relative);
-        if (!content.ok) return content;
-        const written = await writeText(destRoot.id, canonicalTo.relative, content.content, {
+        const copied = await byteOps.copyFile(rootId, canonicalFrom.relative, canonicalTo.relative, {
           createOnly: true,
+          toRootId: destRoot.id,
         });
-        if (!written.ok) return written;
+        if (!copied.ok) return copied;
         const removed = await remove(rootId, canonicalFrom.relative);
         if (!removed.ok) return removed;
         return { ok: true, root: destination.root, path: destination.relative };
@@ -657,6 +541,8 @@ export function createStorage({ roots = [], logger = null } = {}) {
     readText,
     writeText,
     writeFromFile,
+    openRead: byteOps.openRead,
+    copyFile: byteOps.copyFile,
     remove,
   };
 }

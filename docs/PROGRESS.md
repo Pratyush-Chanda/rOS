@@ -168,7 +168,7 @@ Last commit: b2d32e3 R3.7: tag-to-digest image reference resolution
 Round four (Phase S-C-L-D-B-U-E-Z per round-four SPEC, unticked until DONE per item)
 
 ## Phase C — Fix data-integrity and share-link defects
-- [ ] C1 Make all file I/O byte-exact; add real streaming downloads
+- [x] C1 Make all file I/O byte-exact; add real streaming downloads
 - [ ] C2 Rewrite share-link public access
 - [ ] C3 Upload-session cleanup task
 - [ ] C4 Security self-review of C1-C3 recorded in DECISIONS.md

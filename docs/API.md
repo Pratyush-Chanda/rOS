@@ -597,7 +597,9 @@ two share-link resolution routes are public and require no session.
 | --- | --- | --- | --- | --- |
 | GET | `/api/v1/files/roots` | `storage.list` | 10 | Storage roots visible to the caller |
 | GET | `/api/v1/files/entries` | `storage.list` | 10 | List a directory inside a granted root |
-| GET | `/api/v1/files/file` | `storage.read` | 10 | Read a file inside a granted root |
+| GET | `/api/v1/files/file` | `storage.read` | 10 | Read a file inside a granted root as text; binary or over-large files answer `415 not_text`/`too_large` and point at `/api/v1/files/content` |
+| GET | `/api/v1/files/content` | `storage.read` | 10 | Stream a file's raw bytes with `Range` (`206`/`416`), conditional `ETag`/`304`, and download-disposition headers |
+| HEAD | `/api/v1/files/content` | `storage.read` | 10 | Headers for `/api/v1/files/content` without a body |
 | PUT | `/api/v1/files/file` | `storage.write` | 10 | Write a file inside a granted writable path |
 | DELETE | `/api/v1/files/file` | `storage.write` | 10 | Delete a file inside a granted writable path |
 | POST | `/api/v1/files/mkdir` | `storage.write` | 10 | Create a directory |

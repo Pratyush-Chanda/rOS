@@ -108,3 +108,26 @@ Real output (last lines):
 ```
 
 Result: 801 pass, 0 fail, 120 suites. Current baseline before Phase C fixes.
+
+### C1 — Byte-exact file I/O and streaming downloads
+
+Item: C1 (make all file I/O byte-exact; add real streaming downloads). `host/storage-bytes.js` added (`createByteOps` factory: `readText` strict UTF-8 with a NUL check and 1 MiB cap, `writeFromFile`, `openRead` with ranged `stream(start, end)`, `copyFile` streaming 1 MiB chunks with `O_NOFOLLOW` on source and destination, `createOnly`, and `toRootId` for cross-root copies); `host/storage.js` delegates `readText`/`writeFromFile` to it and exposes `openRead`/`copyFile`, and cross-root `moveEntry` now copies via `copyFile`. `host/files-service.js`: the JSON `read` endpoint answers binary or over-large files with `415 not_text`/`too_large` and a hint to use `/api/v1/files/content` (Range branch removed); `copy` uses `storage.copyFile`; trash removal uses `storage.copyFile`; `restoreTrash` moves (rename, with `copyFile` fallback across roots) and verifies SHA-256 before deleting the trash copy; content search reads only files `<=1 MiB`. `host/files-routes.js`, `host/server.js`: new `GET/HEAD /api/v1/files/content` serving raw bytes with `Range` (`206`/`416`), conditional `ETag`/`304`, inline vs attachment disposition (SVG and HTML are attachments), `X-Content-Type-Options`, CSP, `Cache-Control: private, no-store`, capped at 8 concurrent downloads per user; server result normalization for `{ok: false, response}` shapes. New `host/test/bytes.test.js` with the 25 required C1 cases (all 256 byte values, UTF-8 with accents/emoji/CRLF, the `é😀 naïve` editor path, upload/download round trip, 5 MB random file with ranged reads, copy and trash-restore byte-exact above 1 MiB, JSON read of binary, Range `a-b`/`a-`/`-n`/past-end-416/multi-range-200/If-Range-mismatch-200, ETag/304, HEAD, inline vs attachment, another user's file 403/404, symlink and traversal refusal, client-abort handle hygiene, non-ASCII content search, trash-restore failure keeping the trash copy, backup/restore round trip of binary and text).
+
+Command: `node --test host/test/*.test.js` (the glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version). This runs the full host suite, including the new `host/test/bytes.test.js`.
+
+Real output (last lines):
+
+```
+  ✔ trash restore failure keeps the trash copy (48.208207ms)
+✔ C1: byte-exact file I/O and streaming downloads
+ℹ tests 826
+ℹ suites 121
+ℹ pass 826
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms ~34s
+```
+
+Result: 826 pass, 0 fail, 121 suites, including all 25 new `bytes.test.js` cases. No regressions in any pre-existing host suite.

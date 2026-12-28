@@ -518,7 +518,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
 
     // Handler
     try {
-      const result = await route.handler({
+      let result = await route.handler({
         session,
         body,
         params,
@@ -526,6 +526,40 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
         requestId,
         headers: req.headers,
       });
+
+      // Raw byte response (e.g. file content streaming). Bypasses JSON encoding.
+      if (result.raw) {
+        const headers = { ...(result.headers ?? {}) };
+        const status = result.status ?? 200;
+        res.writeHead(status, headers);
+        resolvedLogger.info("Request handled", {
+          requestId,
+          actor: session?.user ?? null,
+          action: `${req.method} ${pathname}`,
+          outcome: status,
+        });
+        if (req.method === "HEAD") {
+          res.end();
+          return;
+        }
+        const stream = result.body;
+        stream.on("error", () => {
+          try { res.end(); } catch { /* already ended */ }
+        });
+        stream.on("end", () => {
+          try { result.close?.(); } catch { /* best effort */ }
+        });
+        stream.pipe(res);
+        return;
+      }
+
+      // Some service results use the { ok: false, response: { status, body, headers } }
+      // shape (for example the 415 not_text reply). Normalise them so the error status
+      // and body are honoured instead of defaulting to 200.
+      if (result.ok === false && result.response) {
+        result = result.response;
+      }
+
       const headers = { ...(result.headers ?? {}) };
       if (result.extra?.session) {
         headers["Set-Cookie"] = buildSessionCookie(result.extra.session.id, {

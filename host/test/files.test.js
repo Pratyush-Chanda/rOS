@@ -165,13 +165,13 @@ describe("Stage 10: Files app host service endpoints", () => {
   });
 
   it("supports range requests returning 206 Partial Content", async () => {
-    const res = await api("GET", "/files/file?root=home-alice&path=hello.txt", {
+    const res = await api("GET", "/files/content?root=home-alice&path=hello.txt", {
       cookie: userCookie,
       headers: { Range: "bytes=0-4" },
     });
     assert.equal(res.status, 206);
     assert.equal(res.headers.get("content-range"), "bytes 0-4/21");
-    assert.equal(res.body.content, "Hello");
+    assert.equal(res.body, "Hello");
   });
 
   it("refuses createOnly write when file already exists (409 Conflict)", async () => {

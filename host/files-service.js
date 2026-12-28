@@ -13,6 +13,7 @@
 
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
+import fsSync from "node:fs";
 import path from "node:path";
 
 import { APP_ID_HEADER } from "./appidentity.js";
@@ -44,6 +45,27 @@ const MIME_TYPES = {
 function mimeTypeFor(filename) {
   const ext = path.extname(filename).toLowerCase();
   return MIME_TYPES[ext] ?? "application/octet-stream";
+}
+
+/** Active download count per user (session id), for the 8-concurrent-download cap. */
+const activeDownloads = new Map();
+
+function incrementDownload(userId) {
+  const next = (activeDownloads.get(userId) ?? 0) + 1;
+  activeDownloads.set(userId, next);
+  return next;
+}
+
+function decrementDownload(userId) {
+  const current = activeDownloads.get(userId) ?? 1;
+  const next = Math.max(0, current - 1);
+  if (next === 0) activeDownloads.delete(userId);
+  else activeDownloads.set(userId, next);
+}
+
+/** A name safe to use as a Content-Disposition filename: strip control chars, quotes, slashes. */
+function safeDownloadName(filename) {
+  return String(filename ?? "file").replace(/[\u0000-\u001f\u007f"\\\/]/g, "_");
 }
 
 /** A name safe to use as a trash directory entry: base name only, no separators. */
@@ -85,12 +107,15 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A byte range such as `bytes=0-1023`, or null when none was requested. */
+/** A byte range such as `bytes=0-1023`, `bytes=500-`, or `bytes=-1024`. */
 function parseRange(range) {
   if (typeof range !== "string") return null;
-  const match = /^bytes=(\d+)-(\d+)$/.exec(range.trim());
+  const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
   if (!match) return null;
-  return { start: Number.parseInt(match[1], 10), end: Number.parseInt(match[2], 10) };
+  const start = match[1] !== "" ? Number.parseInt(match[1], 10) : null;
+  const end = match[2] !== "" ? Number.parseInt(match[2], 10) : null;
+  if (start === null && end === null) return null;
+  return { start, end };
 }
 
 /**
@@ -195,28 +220,163 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       return { ok: true, body: { root: result.root.id, path: result.path, entries: result.entries.map((e) => ({ ...e, type: e.type, mime: mimeTypeFor(e.name) })) } };
     },
 
-    /** Read a file inside a granted root. */
-    async read(session, headers, query, requestHeaders) {
+    /** Read a file inside a granted root. Text only via the JSON endpoint; binary
+     * files are served by GET /api/v1/files/content. */
+    async read(session, headers, query, _requestHeaders) {
       const auth = authorise(session, headers, { rootId: query.get("root") ?? "", relativePath: query.get("path") ?? "", action: "read" });
       if (!auth.ok) return auth.response;
       const result = await storage.readText(auth.rootId, auth.relativePath);
-      if (!result.ok) return storageError(result.reason);
-
-      const range = parseRange(requestHeaders.range);
-      let status = 200;
-      let content = result.content;
-      if (range) {
-        const bytes = Buffer.from(content, "utf8");
-        const start = Math.min(range.start, bytes.length);
-        const end = range.end < bytes.length ? range.end : bytes.length - 1;
-        if (start > end || start >= bytes.length) {
-          return { ok: false, response: { status: 416, body: { error: "invalid_input", reason: "range_not_satisfiable" } } };
+      if (!result.ok) {
+        if (result.reason === "not_text" || result.reason === "too_large") {
+          return {
+            ok: false,
+            response: {
+              status: 415,
+              body: {
+                error: "invalid_input",
+                reason: result.reason,
+                message: `File is not readable as text via this endpoint (${result.reason}). Use GET /api/v1/files/content?root=${auth.rootId}&path=${encodeURIComponent(auth.relativePath)} for raw bytes.`,
+              },
+            },
+          };
         }
-        content = bytes.slice(start, end + 1).toString("utf8");
-        status = 206;
+        return storageError(result.reason);
       }
       record(session.user, "storage.read", `${result.root.id}/${result.path}`, "allowed", "grant");
-      return { ok: true, status, body: { root: result.root.id, path: result.path, content, size: result.size, modifiedAt: result.modifiedAt, mime: mimeTypeFor(result.path) }, headers: range ? { "Content-Range": `bytes ${range.start}-${range.end}/${result.size}` } : {} };
+      return { ok: true, status: 200, body: { root: result.root.id, path: result.path, content: result.content, size: result.size, modifiedAt: result.modifiedAt, mime: mimeTypeFor(result.path) } };
+    },
+
+    /** Download a file as raw bytes with Range and conditional support (C1c). */
+    async content(session, headers, query, requestHeaders) {
+      const auth = authorise(session, headers, { rootId: query.get("root") ?? "", relativePath: query.get("path") ?? "", action: "read" });
+      if (!auth.ok) return auth.response;
+
+      const download = query.get("download") === "1";
+
+      // Concurrent download cap: 8 per user.
+      const userId = session.user;
+      if (incrementDownload(userId) > 8) {
+        decrementDownload(userId);
+        return { ok: false, response: { status: 429, body: { error: "too_large", reason: "too_many_downloads" } } };
+      }
+
+      const opened = await storage.openRead(auth.rootId, auth.relativePath);
+      if (!opened.ok) {
+        decrementDownload(userId);
+        return storageError(opened.reason);
+      }
+
+      const size = opened.size;
+      const mtimeMs = opened.mtimeMs;
+      const etag = `W/"${size}-${mtimeMs}"`;
+
+      // If-None-Match -> 304 (no body).
+      if (requestHeaders["if-none-match"] === etag) {
+        decrementDownload(userId);
+        opened.close();
+        return { ok: true, status: 304, body: {}, headers: { ETag: etag, "Cache-Control": "private, no-store" } };
+      }
+
+      // Parse Range. Multiple ranges -> ignore header, return 200.
+      const rawRange = requestHeaders.range;
+      let useRange = false;
+      let rangeStart = 0;
+      let rangeEnd = size - 1;
+      let status = 200;
+      let contentRange = null;
+
+      if (rawRange && !rawRange.includes(",")) {
+        const ifRange = requestHeaders["if-range"];
+        if (ifRange && ifRange !== etag) {
+          // If-Range mismatch: return full file (200).
+          useRange = false;
+        } else {
+          const parsed = parseRange(rawRange);
+          if (parsed) {
+            // An unsatisfiable range (start beyond the file, or start after end)
+            // must not be silently clamped: return 416 instead.
+            const unsatisfiable =
+              (parsed.start !== null && parsed.start >= size) ||
+              (parsed.start !== null && parsed.end !== null && parsed.start > parsed.end);
+            if (unsatisfiable) {
+              decrementDownload(userId);
+              opened.close();
+              return {
+                ok: false,
+                response: {
+                  status: 416,
+                  body: { error: "invalid_input", reason: "range_not_satisfiable" },
+                  headers: { "Content-Range": `bytes */${size}`, ETag: etag },
+                },
+              };
+            }
+            if (parsed.start !== null && parsed.end !== null) {
+              rangeStart = parsed.start;
+              rangeEnd = Math.min(parsed.end, size - 1);
+            } else if (parsed.start !== null) {
+              rangeStart = parsed.start;
+              rangeEnd = size - 1;
+            } else if (parsed.end !== null) {
+              rangeStart = Math.max(0, size - parsed.end);
+              rangeEnd = size - 1;
+            }
+            useRange = true;
+            status = 206;
+          }
+        }
+      }
+
+      if (useRange) {
+        if (rangeStart > rangeEnd || rangeStart >= size) {
+          decrementDownload(userId);
+          opened.close();
+          return {
+            ok: false,
+            response: {
+              status: 416,
+              body: { error: "invalid_input", reason: "range_not_satisfiable" },
+              headers: { "Content-Range": `bytes */${size}`, ETag: etag },
+            },
+          };
+        }
+        contentRange = `bytes ${rangeStart}-${rangeEnd}/${size}`;
+      }
+
+      const contentType = mimeTypeFor(auth.relativePath);
+      // SVG is never rendered inline: SVG can execute script, so it is always
+      // offered as a download even though it is an image type.
+      const isInline = /^(image\/|audio\/|video\/mp4|video\/webm|video\/ogg|text\/plain)/.test(contentType)
+        && !download
+        && !/^image\/svg\+xml(;|$)/.test(contentType);
+      const disposition = isInline ? "inline" : "attachment";
+      const safeName = safeDownloadName(path.basename(auth.relativePath));
+      const stream = opened.stream(rangeStart, rangeEnd);
+      stream.on("end", () => decrementDownload(userId));
+      stream.on("error", () => decrementDownload(userId));
+      stream.on("close", () => decrementDownload(userId));
+
+      record(session.user, "storage.read", `${auth.rootId}/${auth.relativePath}`, "allowed", "grant");
+
+      const responseHeaders = {
+        "Content-Type": contentType,
+        "Content-Length": useRange ? rangeEnd - rangeStart + 1 : size,
+        "Accept-Ranges": "bytes",
+        ETag: etag,
+        "Last-Modified": new Date(mtimeMs).toUTCString(),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": `${disposition}; filename="${safeName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+        ...(contentRange ? { "Content-Range": contentRange } : {}),
+      };
+      return {
+        ok: true,
+        status,
+        raw: true,
+        body: stream,
+        headers: responseHeaders,
+        close: () => opened.close(),
+      };
     },
 
     /** Write (create or replace) a file inside a granted root. */
@@ -268,11 +428,6 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       const auth = authorise(session, headers, { rootId, relativePath, action: "write" });
       if (!auth.ok) return auth.response;
 
-      // readText refuses directories and symlinked final components, so the entry
-      // that is trashed is the entry that was inspected.
-      const content = await storage.readText(rootId, relativePath);
-      if (!content.ok) return storageError(content.reason);
-
       const root = storage.root(rootId);
       if (!root) return storageError("unknown_root");
       const trashDir = path.join(root.path, ".trash");
@@ -282,15 +437,21 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
         return storageError("write_failed");
       }
 
+      // copyFile refuses directories and symlinked final components, so the entry
+      // that is trashed is the entry that was inspected. It is byte-exact for
+      // binary files too (readText would refuse them). The trash directory must
+      // exist before copyFile creates its temp file inside it.
       const name = safeTrashName(relativePath);
+      const copied = await storage.copyFile(rootId, relativePath, `.trash/${name}`, { createOnly: true });
+      if (!copied.ok) return storageError(copied.reason);
+
       const trashPath = path.join(trashDir, name);
-      await fs.writeFile(trashPath, content.content, "utf8");
       const meta = {
         originalRoot: rootId,
         originalPath: relativePath,
         name: relativePath.split("/").pop() || relativePath,
-        size: content.size,
-        modifiedAt: content.modifiedAt,
+        size: copied.size,
+        modifiedAt: new Date().toISOString(),
         trashedAt: new Date().toISOString(),
       };
       try {
@@ -302,7 +463,7 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       const removed = await storage.remove(rootId, relativePath);
       if (!removed.ok) {
         // Best-effort cleanup of the trash copy if the original could not be removed.
-        await fs.unlink(path.join(trashDir, name)).catch(() => {});
+        await fs.unlink(trashPath).catch(() => {});
         await fs.unlink(path.join(trashDir, `${name}.meta.json`)).catch(() => {});
         return storageError(removed.reason);
       }
@@ -351,12 +512,10 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       if (!auth.ok) return auth.response;
       const destAuth = authorise(session, headers, { rootId, relativePath: to, action: "write" });
       if (!destAuth.ok) return destAuth.response;
-      const content = await storage.readText(rootId, from);
-      if (!content.ok) return storageError(content.reason);
-      const written = await storage.writeText(rootId, to, content.content, { createOnly: !replace });
-      if (!written.ok) return storageError(written.reason);
+      const copied = await storage.copyFile(rootId, from, to, { createOnly: !replace });
+      if (!copied.ok) return storageError(copied.reason);
       record(session.user, "storage.write", `${rootId}:${from}->${to}`, "allowed", "grant");
-      return { ok: true, status: 201, body: { root: rootId, path: to, size: written.size } };
+      return { ok: true, status: 201, body: { root: rootId, path: to, size: copied.size } };
     },
 
     /** Search a granted tree for entries whose names match a substring. */
@@ -384,10 +543,11 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
             contentMatch &&
             entry.type === "file" &&
             entry.name.toLowerCase().includes(needle) === false &&
-            (typeof entry.size !== "number" || entry.size <= 65536)
+            (typeof entry.size !== "number" || entry.size <= 1024 * 1024)
           ) {
             // Only read files whose name did not already match, and never read
-            // large files for a content search.
+            // large files for a content search. Non-text or too-large files are
+            // skipped silently; non-ASCII needles match non-ASCII content.
             const file = await storage.readText(rootId, entryPath);
             if (file.ok && file.content.toLowerCase().includes(needle)) {
               matches.push({ root: rootId, path: entryPath, type: "file", size: file.size, modifiedAt: file.modifiedAt, mime: mimeTypeFor(entry.name) });
@@ -433,9 +593,10 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
     },
 
     /** Restore a trashed item to its original location. */
-    async restoreTrash(session, headers, params) {
+    async restoreTrash(session, headers, params, body) {
       const rootId = params.root ?? "";
       const trashName = params.name ?? "";
+      const rename = body?.rename === true;
       if (!trashName) return { ok: false, response: { status: 400, body: { error: "invalid_input" } } };
       const auth = authorise(session, headers, { rootId, relativePath: "", action: "write" });
       if (!auth.ok) return auth.response;
@@ -448,20 +609,82 @@ export function createFilesService({ storage, grants, appIdentity, users, audit,
       } catch {
         return storageError("not_found");
       }
-      const targetAuth = authorise(session, headers, { rootId: meta.originalRoot ?? rootId, relativePath: meta.originalPath ?? "", action: "write" });
+      const originalRoot = meta.originalRoot ?? rootId;
+      const originalPath = meta.originalPath ?? "";
+      const targetAuth = authorise(session, headers, { rootId: originalRoot, relativePath: originalPath, action: "write" });
       if (!targetAuth.ok) return targetAuth.response;
-      const content = await storage.readText(rootId, `.trash/${trashName}`);
-      if (!content.ok) return storageError(content.reason);
-      const written = await storage.writeText(meta.originalRoot ?? rootId, meta.originalPath ?? "", content.content, { createOnly: true });
-      if (!written.ok) return storageError(written.reason);
-      try {
-        await fs.unlink(path.join(trashDir, trashName));
-        await fs.unlink(path.join(trashDir, `${trashName}.meta.json`));
-      } catch {
-        // Best effort: the file is restored; the trash copy may linger.
+
+      // If the target already exists, refuse unless the caller asked for a renamed restore.
+      // resolve() only validates the path, so check the destination with lstat too.
+      const baseName = originalPath.split("/").pop() || originalPath;
+      const dir = originalPath.slice(0, originalPath.length - baseName.length);
+      const destination = await storage.resolve(originalRoot, originalPath, { mustExist: false });
+      if (!destination.ok) return storageError(destination.reason);
+      let targetExists = false;
+      try { await fs.lstat(destination.absolute); targetExists = true; } catch { /* target does not exist */ }
+
+      let restorePath = originalPath;
+      if (targetExists) {
+        if (!rename) {
+          return { ok: false, response: { status: 409, body: { error: "conflict", reason: "exists" } } };
+        }
+        restorePath = `${dir}${baseName} (restored)`;
+        const renamedDest = await storage.resolve(originalRoot, restorePath, { mustExist: false });
+        if (!renamedDest.ok) return storageError(renamedDest.reason);
+        try { await fs.lstat(renamedDest.absolute); targetExists = true; } catch { targetExists = false; }
+        if (targetExists) {
+          return { ok: false, response: { status: 409, body: { error: "conflict", reason: "exists" } } };
+        }
       }
+
+      // Hash the trash copy before restoring so we can verify byte-exactness.
+      const trashFile = path.join(trashDir, trashName);
+      let trashHash;
+      let trashSize;
+      try {
+        const trashStats = await fs.stat(trashFile);
+        trashSize = trashStats.size;
+        const hash = crypto.createHash("sha256");
+        const stream = fsSync.createReadStream(trashFile);
+        for await (const chunk of stream) hash.update(chunk);
+        trashHash = hash.digest("hex");
+      } catch {
+        return storageError("not_found");
+      }
+
+      // Try moveEntry (rename within the same root, or copy+remove across roots).
+      const moved = await storage.moveEntry(rootId, `.trash/${trashName}`, restorePath, originalRoot);
+      if (!moved.ok) {
+        // moveEntry failed (cross-root or EXDEV): fall back to byte-exact copyFile.
+        const copied = await storage.copyFile(rootId, `.trash/${trashName}`, restorePath, { createOnly: true, toRootId: originalRoot });
+        if (!copied.ok) return storageError(copied.reason);
+      }
+
+      // Verify size and SHA-256 of the restored file before deleting the trash copy.
+      let restoredOk = false;
+      try {
+        const restoredStats = await fs.lstat(path.join(storage.root(originalRoot).path, restorePath));
+        if (restoredStats.size === trashSize) {
+          const hash = crypto.createHash("sha256");
+          const stream = fsSync.createReadStream(path.join(storage.root(originalRoot).path, restorePath));
+          for await (const chunk of stream) hash.update(chunk);
+          if (hash.digest("hex") === trashHash) restoredOk = true;
+        }
+      } catch {
+        restoredOk = false;
+      }
+      if (!restoredOk) {
+        // Restoration succeeded but verification failed: never delete the trash copy.
+        return { ok: false, response: { status: 500, body: { error: "internal_error", reason: "restore_verification_failed" } } };
+      }
+
+      // Only delete the trash copy after successful verification. Unlink the
+      // content and its sidecar independently so one missing file does not
+      // leave the other behind in the trash listing.
+      await fs.unlink(trashFile).catch(() => {});
+      await fs.unlink(path.join(trashDir, `${trashName}.meta.json`)).catch(() => {});
       record(session.user, "storage.delete", `${rootId}/.trash/${trashName}`, "allowed", "grant");
-      return { ok: true, body: { root: written.root.id, path: written.path, restored: true } };
+      return { ok: true, body: { root: originalRoot, path: restorePath, restored: true } };
     },
 
     /** Permanently remove a trashed item. */

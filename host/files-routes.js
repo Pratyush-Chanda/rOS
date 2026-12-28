@@ -54,6 +54,18 @@ export function fileRoutes(ctx) {
       handler: async ({ session, headers, query }) => files.remove(session, headers, query),
     },
     {
+      method: "GET",
+      path: `${API_PREFIX}/files/content`,
+      permission: "storage.read",
+      handler: async ({ session, headers, query, headers: requestHeaders }) => files.content(session, headers, query, requestHeaders),
+    },
+    {
+      method: "HEAD",
+      path: `${API_PREFIX}/files/content`,
+      permission: "storage.read",
+      handler: async ({ session, headers, query, headers: requestHeaders }) => files.content(session, headers, query, requestHeaders),
+    },
+    {
       method: "POST",
       path: `${API_PREFIX}/files/mkdir`,
       permission: "storage.write",
@@ -87,7 +99,7 @@ export function fileRoutes(ctx) {
       method: "POST",
       path: `${API_PREFIX}/files/trash/{root}/{name}/restore`,
       permission: "storage.write",
-      handler: async ({ session, headers, params }) => files.restoreTrash(session, headers, params),
+      handler: async ({ session, headers, params, body }) => files.restoreTrash(session, headers, params, body),
     },
     {
       method: "DELETE",
