@@ -169,7 +169,7 @@ Round four (Phase S-C-L-D-B-U-E-Z per round-four SPEC, unticked until DONE per i
 
 ## Phase C — Fix data-integrity and share-link defects
 - [x] C1 Make all file I/O byte-exact; add real streaming downloads
-- [ ] C2 Rewrite share-link public access
+- [x] C2 Rewrite share-link public access
 - [ ] C3 Upload-session cleanup task
 - [ ] C4 Security self-review of C1-C3 recorded in DECISIONS.md
 

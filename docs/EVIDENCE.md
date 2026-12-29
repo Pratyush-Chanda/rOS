@@ -131,3 +131,34 @@ Real output (last lines):
 ```
 
 Result: 826 pass, 0 fail, 121 suites, including all 25 new `bytes.test.js` cases. No regressions in any pre-existing host suite.
+
+### C2 — Rewrite share-link public access
+
+Item: C2 (rewrite share-link public access: `host/files-share.js` replaced with a ticket-based design; `host/server.js` registers public `/s/{token}` routes outside the API_PREFIX guard; `host/api.js` registers `shareRoutes` only when `ctx.shareLinks`; `host/config.js` gains `shareLinkMaxDays` default 30 validated 1-3650).
+
+Design: `shareLinks` config flag defaults to `false` — when off, share routes are not registered and every share route returns 404. A share link is a 32-byte base64url bearer token returned once at creation; only SHA-256(token) is persisted in `<stateDir>/shares.json` (atomic temp-file-plus-rename), so links survive restarts and a state-file compromise does not reveal valid tokens. Creation requires a session, `storage.read` on the target root/path, and root ownership (or `system.admin`). `expiresInDays` (1 to `shareLinkMaxDays`, default 30) is refused above the cap, never clamped. At most 100 live links per user (`409 share_limit_reached`). Passwords use scrypt + 16-byte salt with `timingSafeEqual`, min 8 characters.
+
+Public routes (no session): `GET /s/{token}` returns metadata only — `name`, `kind`, `size`, `passwordRequired`, `expiresAt`; never the root id or host path; expired links answer 410 `share_expired` and are purged on access. `POST /s/{token}/unlock` verifies the password and issues a memory-only 128-bit ticket bound to the token (10 min TTL); wrong passwords answer 403 `share_password_mismatch`. `GET /s/{token}/content` and `GET /s/{token}/list` require a valid `Bearer` ticket; content streams raw bytes as a download (`Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Range`/`ETag` supported). Abuse limits: 10 failed unlocks per token per minute and 30 per IP per minute answer 429 `share_unlock_rate_limited` with `Retry-After`. Public actions are audited with the first 12 hex of the token hash; the token itself is never recorded.
+
+Tests: `host/test/files-share.test.js` rewritten for C2 (22 checks: flag off = 404, token returned once / SHA-256 only stored, password-protected and unprotected links, public metadata without root/path, wrong password 403 + rate limiting, ticket bound to token, ticket required for content/list, unknown token 404, expired 410 + purge, restart survival, non-owner create/revoke refused, traversal/symlink refusal, Range/ETag on content, revoked = 404, 100-link cap, 429 per token and per IP). `host/test/files.test.js` share tests updated to the ticket-based API (create/resolve/unlock/expire). Also fixed test-harness issues found along the way: CSRF token on bodyless DELETEs, `maxRequestBytes` raised to 8 MiB for the Range test, flat `mkdir` body, and error-envelope assertions (`res.body.error.code` / `res.body.error.reason`).
+
+Command: `node --test host/test/*.test.js` (the glob form is required; `node --test host/test/` fails with `MODULE_NOT_FOUND` on this Node version). This runs the full host suite, including the rewritten `host/test/files-share.test.js` and the updated `host/test/files.test.js`.
+
+Real output (last lines):
+
+```
+  ✔ the credentials file (1595.765589ms)
+...
+✔ Stage 7: disabling a user (1964.7392ms)
+✔ compose YAML hardening (81.565714ms)
+ℹ tests 835
+ℹ suites 123
+ℹ pass 835
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 34961.977487
+```
+
+Result: 835 pass, 0 fail, 123 suites. All C2 tests pass; no regressions in any pre-existing host suite.

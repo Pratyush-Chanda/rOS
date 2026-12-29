@@ -588,10 +588,14 @@ and reporting per-item results). Starred items live in `host/files-starred.js`
 and are persisted per user at `<stateDir>/user-state/<userId>/starred.json`,
 never inside a storage root. Share links live in `host/files-share.js` and are
 opt-in: the `shareLinks` config flag defaults to `false`, the share-link routes
-are only registered when it is explicitly enabled, and links live in memory only
-(they do not survive a restart). Every file route needs both its route
+are only registered when it is explicitly enabled, and links persist in
+`<stateDir>/shares.json` (atomic temp-file-plus-rename) so they survive
+restarts. The raw bearer token is returned exactly once at creation; only
+SHA-256(token) is ever persisted. Every file route needs both its route
 permission and an active grant covering the root, the path, and the action; the
-two share-link resolution routes are public and require no session.
+share-creation route additionally requires root ownership (or `system.admin`);
+the public `/s/{token}` routes require no session and never expose the root id
+or the host path.
 
 | Method | Path | Permission | Stage | Description |
 | --- | --- | --- | --- | --- |
@@ -614,9 +618,13 @@ two share-link resolution routes are public and require no session.
 | GET | `/api/v1/files/starred` | `storage.list` | 10 | List the starred paths of a root |
 | POST | `/api/v1/files/star` | `storage.read` | 10 | Star a path |
 | DELETE | `/api/v1/files/star` | `storage.read` | 10 | Unstar a path |
-| POST | `/api/v1/files/share` | `storage.read` | 10 | Create a share link for a path |
-| GET | `/api/v1/files/share/{token}` | (public) | 10 | Resolve a share link to a path |
-| POST | `/api/v1/files/share/{token}/verify` | (public) | 10 | Verify a share-link password |
+| POST | `/api/v1/files/shares` | `storage.read` | 10 | Create a share link for a path; the bearer token is returned once |
+| GET | `/api/v1/files/shares` | `storage.read` | 10 | List the caller's live share links |
+| DELETE | `/api/v1/files/shares/{id}` | `storage.read` | 10 | Revoke a share link by id (owner or `system.admin`) |
+| GET | `/s/{token}` | (public) | 10 | Share metadata: name, kind, size, passwordRequired, expiresAt (never root id or path) |
+| POST | `/s/{token}/unlock` | (public) | 10 | scrypt password check → memory-only ticket (10 min TTL, bound to the token) |
+| GET | `/s/{token}/content` | (public, ticket) | 10 | Stream the shared file's raw bytes; always served as a download |
+| GET | `/s/{token}/list` | (public, ticket) | 10 | One-level listing of a shared folder (ticket required) |
 | POST | `/api/v1/files/upload/init` | `storage.write` | 10 | Initialise a resumable chunked upload |
 | POST | `/api/v1/files/upload/chunk` | `storage.write` | 10 | Append one chunk to a resumable upload |
 | POST | `/api/v1/files/upload/complete` | `storage.write` | 10 | Complete and publish a resumable upload |
@@ -645,6 +653,24 @@ Uploads are spooled to `<stateDir>/uploads/`, outside every storage root, one `<
 one `<id>.json` metadata file per session. Bytes are never converted to a string, so binary files are
 preserved bit-for-bit. Limits: at most 4 MiB per decoded chunk, at most 2 GiB total, at most 3 open
 sessions per user, and a session lifetime of 24 hours refreshed on activity.
+
+`POST /api/v1/files/shares` takes `{"root", "path", "password?", "expiresInDays?"}` and answers
+`{"share": {"id", "token", "passwordProtected", "expiresAt"}}`. The `token` is a 32-byte base64url
+bearer value returned once; it cannot be recovered afterwards. `expiresInDays` is an integer from 1
+to `shareLinkMaxDays` (default 30) and is refused above the cap, never clamped; omitted it defaults
+to `shareLinkMaxDays`. A password, when provided, must be at least 8 characters and is stored as
+scrypt with a 16-byte salt. At most 100 live links per user (`share_limit_reached`, 409).
+
+`GET /s/{token}` answers `{"name", "kind", "size", "passwordRequired", "expiresAt"}` and 410
+`share_expired` for an expired link (expired links are purged from storage on access). `POST
+/s/{token}/unlock` takes `{"password"}` and answers `{"ticket", "expiresAt"}` with a memory-only
+128-bit ticket bound to the token, valid for 10 minutes; wrong passwords answer 403
+`share_password_mismatch`. `GET /s/{token}/content` and `GET /s/{token}/list` require a valid
+`Bearer` ticket in the `Authorization` header and stream the file (always `Content-Disposition:
+attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Range`/`ETag`
+supported) or list one folder level. Abuse limits: 10 failed unlocks per token per minute and 30
+failed unlocks per IP per minute answer 429 `share_unlock_rate_limited` with `Retry-After`. Public
+actions are audited with the first 12 hex of the token hash; the token itself is never recorded.
 
 ## 7. Data conventions
 

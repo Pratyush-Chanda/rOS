@@ -581,75 +581,94 @@ describe("Stage 10: Files app host service endpoints", () => {
 
   it("creates and resolves a share link without a password", async () => {
     // Create a share link
-    const createRes = await api("POST", "/files/share", {
+    const createRes = await api("POST", "/files/shares", {
       cookie: userCookie,
       csrf: userCsrf,
       body: { root: "home-alice", path: "hello.txt" },
     });
     assert.equal(createRes.status, 200);
-    assert.ok(typeof createRes.body.token === "string");
-    assert.ok(createRes.body.token.length > 0);
-    assert.equal(createRes.body.passwordProtected, false);
+    assert.ok(typeof createRes.body.share.token === "string");
+    assert.ok(createRes.body.share.token.length > 0);
+    assert.equal(createRes.body.share.passwordProtected, false);
 
-    // Resolve the share link (no session needed)
-    const resolveRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}`, {
+    // Resolve the share link (no session needed). The public info route returns
+    // metadata only: never the root id or the host path.
+    const resolveRes = await fetch(`${baseUrl}/s/${createRes.body.share.token}`, {
       method: "GET",
       headers: { Origin: ORIGIN },
     });
     assert.equal(resolveRes.status, 200);
     const resolveBody = await resolveRes.json();
-    assert.equal(resolveBody.root, "home-alice");
-    assert.equal(resolveBody.path, "hello.txt");
-    assert.equal(resolveBody.passwordProtected, false);
+    assert.equal(resolveBody.name, "hello.txt");
+    assert.equal(resolveBody.kind, "file");
+    assert.equal(resolveBody.passwordRequired, false);
+    assert.ok(typeof resolveBody.expiresAt === "string");
+    for (const key of ["root", "path", "rootId", "relativePath"]) {
+      assert.ok(!Object.prototype.hasOwnProperty.call(resolveBody, key), `info must not expose ${key}`);
+    }
   });
 
   it("creates and verifies a password-protected share link", async () => {
     // Create a share link with a password
-    const createRes = await api("POST", "/files/share", {
+    const createRes = await api("POST", "/files/shares", {
       cookie: userCookie,
       csrf: userCsrf,
       body: { root: "home-alice", path: "hello.txt", password: "secret-share-1234" },
     });
     assert.equal(createRes.status, 200);
-    assert.equal(createRes.body.passwordProtected, true);
+    assert.equal(createRes.body.share.passwordProtected, true);
 
     // Wrong password
-    const wrongRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}/verify`, {
+    const wrongRes = await fetch(`${baseUrl}/s/${createRes.body.share.token}/unlock`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: ORIGIN },
       body: JSON.stringify({ password: "wrong-password" }),
     });
     assert.equal(wrongRes.status, 403);
 
-    // Right password
-    const rightRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}/verify`, {
+    // Right password issues a memory-only ticket
+    const rightRes = await fetch(`${baseUrl}/s/${createRes.body.share.token}/unlock`, {
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: ORIGIN },
       body: JSON.stringify({ password: "secret-share-1234" }),
     });
     assert.equal(rightRes.status, 200);
     const rightBody = await rightRes.json();
-    assert.equal(rightBody.root, "home-alice");
-    assert.equal(rightBody.path, "hello.txt");
+    assert.ok(typeof rightBody.ticket === "string");
+    assert.ok(rightBody.ticket.length > 0);
+    assert.ok(typeof rightBody.expiresAt === "string");
   });
 
   it("refuses an expired share link", async () => {
-    // Create a share link that expires immediately (1 ms)
-    const createRes = await api("POST", "/files/share", {
-      cookie: userCookie,
-      csrf: userCsrf,
-      body: { root: "home-alice", path: "hello.txt", expiresInMs: 1 },
-    });
-    assert.equal(createRes.status, 200);
+    // Plant an expired share directly in storage (expiresInDays has a 1-day minimum,
+    // so expiry is simulated by backdating expiresAt).
+    const crypto = await import("node:crypto");
+    const token = "expired-share-link-token";
+    const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+    fs.writeFileSync(
+      path.join(stateDir, "shares.json"),
+      JSON.stringify([{
+        id: "expired-share-link",
+        tokenHash,
+        rootId: "home-alice",
+        relativePath: "hello.txt",
+        passwordHash: null,
+        createdAt: Date.now() - 200000,
+        expiresAt: Date.now() - 1000,
+        createdBy: "alice",
+      }]),
+      { mode: 0o600 },
+    );
 
-    // Wait for expiry
-    await new Promise((resolve) => setTimeout(resolve, 10));
-
-    const resolveRes = await fetch(`${baseUrl}/api/v1/files/share/${createRes.body.token}`, {
+    const resolveRes = await fetch(`${baseUrl}/s/${token}`, {
       method: "GET",
       headers: { Origin: ORIGIN },
     });
     assert.equal(resolveRes.status, 410);
+
+    // The expired share must be purged from storage on access
+    const remaining = JSON.parse(fs.readFileSync(path.join(stateDir, "shares.json"), "utf8"));
+    assert.equal(remaining.length, 0, "expired share must be purged on access");
   });
 
   it("includes mime type in entries and read responses (typed paths)", async () => {

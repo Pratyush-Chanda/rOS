@@ -396,7 +396,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
       return;
     }
 
-    if (!pathname.startsWith(API_PREFIX)) {
+    if (!pathname.startsWith(API_PREFIX) && !pathname.startsWith("/s/")) {
       sendError(res, 404, "not_found", "Unknown endpoint.", requestId);
       return;
     }
