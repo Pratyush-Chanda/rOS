@@ -183,6 +183,63 @@ export function createUploadService({
     await fs.unlink(partPath(uploadId)).catch(() => {});
   }
 
+  /** Clean up expired upload sessions and orphan spool files.
+   *
+   *  A session whose `expiresAt` is in the past is expired: its metadata and
+   *  spool file are deleted. A `.part` file with no matching `.json` metadata
+   *  file is orphaned (a crash mid-upload can leave one behind); if it is older
+   *  than one hour it is deleted too. Returns `{ expiredSessions, orphanParts }`.
+   */
+  async function cleanupSessions(nowMs) {
+    await ensureSpoolDir();
+    let expiredSessions = 0;
+    let orphanParts = 0;
+    let names;
+    try {
+      names = await fs.readdir(spoolDir);
+    } catch {
+      return { expiredSessions: 0, orphanParts: 0 };
+    }
+    const metadataIds = new Set();
+    const partIds = new Set();
+    for (const name of names) {
+      if (name.endsWith(".json")) {
+        metadataIds.add(name.slice(0, -".json".length));
+      } else if (name.endsWith(".part")) {
+        partIds.add(name.slice(0, -".part".length));
+      }
+    }
+    const oneHourMs = 60 * 60 * 1000;
+    for (const uploadId of metadataIds) {
+      let meta;
+      try {
+        meta = JSON.parse(await fs.readFile(metaPath(uploadId), "utf8"));
+      } catch {
+        // Unreadable metadata is not a usable session; leave both files alone
+        // (loadSessions decides what to do with unreadable metadata).
+        continue;
+      }
+      if (typeof meta.expiresAt === "number" && nowMs > meta.expiresAt) {
+        await fs.unlink(metaPath(uploadId)).catch(() => {});
+        await fs.unlink(partPath(uploadId)).catch(() => {});
+        partIds.delete(uploadId);
+        expiredSessions += 1;
+      }
+    }
+    for (const uploadId of partIds) {
+      try {
+        const stat = await fs.stat(partPath(uploadId));
+        if (nowMs - stat.mtimeMs > oneHourMs) {
+          await fs.unlink(partPath(uploadId)).catch(() => {});
+          orphanParts += 1;
+        }
+      } catch {
+        // Already removed.
+      }
+    }
+    return { expiredSessions, orphanParts };
+  }
+
   /** Initialise a resumable upload session. */
   async function initUpload({ session, headers, root, path: relativePath, totalSize, sha256, createOnly }) {
     const resolved = subjectFor(session, headers);
@@ -205,8 +262,8 @@ export function createUploadService({
     if (users && user && root === `home-${user}`) {
       const usage = await users.quotaUsage(user);
       if (usage.ok) {
-        const record = users.get(user);
-        const limit = record?.quota?.storageBytes ?? null;
+        const userRecord = users.get(user);
+        const limit = userRecord?.quota?.storageBytes ?? null;
         if (limit !== null && usage.bytes + totalSize > limit) {
           record(user, "storage.upload.init", `${root}/${auth.relativePath}`, "denied", "quota_exceeded");
           return { ok: false, status: 403, body: { error: "permission_denied", reason: "quota_exceeded" } };
@@ -374,8 +431,8 @@ export function createUploadService({
     if (users && user && meta.root === `home-${user}`) {
       const usage = await users.quotaUsage(user);
       if (usage.ok) {
-        const record = users.get(user);
-        const limit = record?.quota?.storageBytes ?? null;
+        const userRecord = users.get(user);
+        const limit = userRecord?.quota?.storageBytes ?? null;
         if (limit !== null && usage.bytes + meta.totalSize > limit) {
           record(user, "storage.upload.complete", `${meta.root}/${meta.path}`, "denied", "quota_exceeded");
           await deleteSession(uploadId);
@@ -443,6 +500,7 @@ export function createUploadService({
     cancelUpload,
     loadSessions,
     countSessionsFor,
+    cleanupSessions,
   };
 }
 

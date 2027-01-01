@@ -162,3 +162,28 @@ Real output (last lines):
 ```
 
 Result: 835 pass, 0 fail, 123 suites. All C2 tests pass; no regressions in any pre-existing host suite.
+
+### C3 — Upload-session cleanup task
+
+Item: C3 (upload-session cleanup task: add an `upload-cleanup` action to `TASK_ACTIONS` in `host/tasks.js` that deletes expired upload sessions and orphan `.part` files older than one hour with no metadata; runs at startup and hourly; tests with the injectable clock; verify per-chunk cap, per-user session cap, quota checks at init and complete, and restart persistence each have a test).
+
+Implementation: `host/files-upload.js` gains `cleanupSessions(nowMs)` on the upload service (exported with the rest): it scans `<stateDir>/uploads/`, deletes every session whose `expiresAt` is in the past (metadata and spool file together), and deletes every `.part` file with no matching `.json` metadata whose `mtime` is older than one hour (a crash mid-upload can leave one behind). Unreadable metadata is left for `loadSessions` to decide about. `host/tasks.js` adds `"upload-cleanup"` to `TASK_ACTIONS` (validated like every other action, so it is refused unless the name is exact) and a runner that calls `uploads.cleanupSessions(nowMs)` with the injected clock and reports `cleaned up N expired upload session(s) and M orphan spool file(s)`. `host/server.js` wires the upload service into `createTasksService` and runs one cleanup fire-and-forget right after service creation (errors logged, never blocking start); the hourly cadence comes from scheduling an `upload-cleanup` task with `intervalMinutes: 60` through the task API.
+
+Clock fix found while testing: the runners receive the service clock (`now`, which may return a `Date`) as `serviceNow`, but `cleanupSessions` needs milliseconds. A `Date` minus a number is `NaN`, so with the default clock no orphan was ever deleted. Both the `upload-cleanup` and `trash-retention` runners now normalise the clock value to a number (`typeof nowValue === "number" ? nowValue : nowValue.getTime()`), so the injected numeric clock used by the deterministic tests and the default `Date` clock both work. Two latent bugs were also fixed: `initUpload` and `completeUpload` each shadowed the audit `record` function with `const record = users.get(user)`, so the quota-exceeded branch crashed with `record is not a function` (500) instead of answering `403 quota_exceeded`; the local is now `userRecord`.
+
+Tests: `host/test/tasks.test.js` gains a `tasks — the upload-cleanup action` describe (4 checks: the injected numeric clock is passed through to the upload service, a `Date`-returning clock is converted to milliseconds, no injected clock falls back to the real one as a ms number, and a missing upload service reports `upload service unavailable` as a failed outcome with a notification). `host/test/files-upload.test.js` gains the `C3: upload-session cleanup task` describe (7 checks: creating an `upload-cleanup` task without `tasks.manage` is refused, expired sessions are deleted while active ones survive, an orphan `.part` older than one hour is deleted while a fresh one is kept, non-expired sessions and fresh orphans survive a run that cleans nothing, quota exceeded at init answers `403 quota_exceeded`, quota exceeded at complete answers `403 quota_exceeded` after the spool is filled, and a session survives a simulated service restart on the same state directory). The F1 suite already covers the per-chunk cap (`413`), the per-user session cap (4th session refused), and the info endpoint's constant-memory shape.
+
+Command: `node --test host/test/*.test.js` (the glob form is required). Real output (last lines):
+
+```
+ℹ tests 846
+ℹ suites 125
+ℹ pass 846
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 37824.462756
+```
+
+Result: 846 pass, 0 fail, 125 suites. All C3 tests pass; no regressions in any pre-existing host suite.

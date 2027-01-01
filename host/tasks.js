@@ -56,7 +56,7 @@ function isPlainObject(value) {
  * arguments the service itself supplies. That is what makes a task safe to store
  * and to restore from a state file that somebody else may have edited.
  */
-export const TASK_ACTIONS = Object.freeze(["health-check", "backup", "repository-refresh", "app-health", "trash-retention"]);
+export const TASK_ACTIONS = Object.freeze(["health-check", "backup", "repository-refresh", "app-health", "trash-retention", "upload-cleanup"]);
 
 const ACTION_SET = new Set(TASK_ACTIONS);
 
@@ -69,6 +69,9 @@ const ACTION_SET = new Set(TASK_ACTIONS);
  * repository: the repository service, or anything with a `refresh(sourceId)` method.
  * storage:    the storage service, or anything with `root(id)` and `list(rootId, path)`.
  *             Required for the `trash-retention` action.
+ * uploads:    the upload service, or anything with a `cleanupSessions(now)`
+ *             method returning `{ expiredSessions, orphanParts }`. Used by the
+ *             `upload-cleanup` action.
  * roots:      the storage roots a `backup` task may name. The task names a root id;
  *             the service resolves the id against this list.
  */
@@ -78,6 +81,7 @@ export function createTasksService({
   backups = null,
   repository = null,
   storage = null,
+  uploads = null,
   roots = [],
   logger = null,
   now = () => new Date(),
@@ -403,7 +407,8 @@ export function createTasksService({
       if (!Number.isInteger(retentionDays) || retentionDays < 1) {
         return { ok: false, detail: "invalid retention days" };
       }
-      const nowMs = typeof serviceNow === "function" ? serviceNow() : Date.now();
+      const nowValue = typeof serviceNow === "function" ? serviceNow() : Date.now();
+      const nowMs = typeof nowValue === "number" ? nowValue : nowValue.getTime();
       const cutoff = nowMs - retentionDays * 24 * 60 * 60 * 1000;
       let removed = 0;
       for (const root of storage.listRoots()) {
@@ -418,6 +423,19 @@ export function createTasksService({
         }
       }
       return { ok: true, detail: `removed ${removed} expired trash item(s)` };
+    },
+
+    "upload-cleanup": async (task, serviceNow) => {
+      if (!uploads || typeof uploads.cleanupSessions !== "function") {
+        return { ok: false, detail: "upload service unavailable" };
+      }
+      const nowValue = typeof serviceNow === "function" ? serviceNow() : Date.now();
+      const nowMs = typeof nowValue === "number" ? nowValue : nowValue.getTime();
+      const { expiredSessions = 0, orphanParts = 0 } = await uploads.cleanupSessions(nowMs);
+      return {
+        ok: true,
+        detail: `cleaned up ${expiredSessions} expired upload session(s) and ${orphanParts} orphan spool file(s)`,
+      };
     },
   };
 

@@ -262,6 +262,18 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     logger: resolvedLogger,
     limits: resolvedConfig.limits,
   });
+
+  // C3: purge expired upload sessions and orphan spool files at startup. The
+  // upload-cleanup task action can be scheduled hourly via the task API.
+  // createService is synchronous, so this runs fire-and-forget right after
+  // creation; errors are logged but never block service start.
+  uploads.cleanupSessions(Date.now()).then((cleanup) => {
+    if (cleanup.expiredSessions || cleanup.orphanParts) {
+      logger?.info("Upload startup cleanup", cleanup);
+    }
+  }).catch((error) => {
+    logger?.error("Upload startup cleanup failed", { error: error.message });
+  });
   const bulk = createBulkService({ files, audit: resolvedAudit, logger: resolvedLogger });
   const starred = createStarredService({
     stateDir: resolvedConfig.stateDir,
@@ -294,6 +306,7 @@ export function createService({ config, logger, audit, sessions, fetch = null, n
     backups,
     repository,
     storage,
+    uploads,
     roots: resolvedConfig.storageRoots,
     logger: resolvedLogger,
   });

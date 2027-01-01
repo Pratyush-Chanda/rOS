@@ -170,7 +170,7 @@ describe("tasks — creating a task", () => {
   });
 
   it("knows the whole action vocabulary", () => {
-    assert.deepEqual([...TASK_ACTIONS], ["health-check", "backup", "repository-refresh", "app-health", "trash-retention"]);
+    assert.deepEqual([...TASK_ACTIONS], ["health-check", "backup", "repository-refresh", "app-health", "trash-retention", "upload-cleanup"]);
   });
 });
 
@@ -544,6 +544,63 @@ describe("tasks — running a task", () => {
     assert.equal(result.ok, true);
     assert.equal(result.outcome, "failed");
     assert.ok(result.detail.includes("invalid retention days"));
+  });
+});
+
+describe("tasks — the upload-cleanup action", () => {
+  /** A fake upload service recording the `now` it was handed. */
+  function fakeUploads({ expired = 0, orphans = 0 } = {}) {
+    const calls = [];
+    return {
+      calls,
+      cleanupSessions: async (nowMs) => {
+        calls.push(nowMs);
+        return { expiredSessions: expired, orphanParts: orphans };
+      },
+    };
+  }
+
+  it("passes an injectable numeric clock to the upload service", async () => {
+    const timeT = 1_700_000_000_000;
+    const uploads = fakeUploads({ expired: 2, orphans: 3 });
+    const service = makeService({ uploads, now: () => timeT });
+    service.createTask({ id: "spool-cleanup", owner: "alice", action: "upload-cleanup", intervalMinutes: 60 });
+    const result = await service.runTask("spool-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "ok");
+    assert.deepEqual(uploads.calls, [timeT]);
+    assert.ok(result.detail.includes("cleaned up 2 expired upload session(s) and 3 orphan spool file(s)"));
+  });
+
+  it("converts a Date-returning clock to milliseconds", async () => {
+    const at = new Date(1_700_000_000_000);
+    const uploads = fakeUploads();
+    const service = makeService({ uploads, now: () => at });
+    service.createTask({ id: "spool-cleanup", owner: "alice", action: "upload-cleanup", intervalMinutes: 60 });
+    const result = await service.runTask("spool-cleanup", { owner: "alice" });
+    assert.equal(result.outcome, "ok");
+    assert.deepEqual(uploads.calls, [1_700_000_000_000]);
+  });
+
+  it("falls back to the real clock when no clock is injected", async () => {
+    const uploads = fakeUploads();
+    const service = makeService({ uploads });
+    service.createTask({ id: "spool-cleanup", owner: "alice", action: "upload-cleanup", intervalMinutes: 60 });
+    const beforeRun = Date.now();
+    const result = await service.runTask("spool-cleanup", { owner: "alice" });
+    assert.equal(result.outcome, "ok");
+    assert.equal(uploads.calls.length, 1);
+    const handed = uploads.calls[0];
+    assert.ok(typeof handed === "number" && handed >= beforeRun, `expected a ms number at or after ${beforeRun}, got ${handed}`);
+  });
+
+  it("reports failure when the upload service is unavailable", async () => {
+    const service = makeService({ uploads: null });
+    service.createTask({ id: "spool-cleanup", owner: "alice", action: "upload-cleanup", intervalMinutes: 60 });
+    const result = await service.runTask("spool-cleanup", { owner: "alice" });
+    assert.equal(result.ok, true);
+    assert.equal(result.outcome, "failed");
+    assert.ok(result.detail.includes("upload service unavailable"));
   });
 });
 

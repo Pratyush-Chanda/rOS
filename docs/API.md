@@ -652,7 +652,11 @@ cancels the session and removes its spool file.
 Uploads are spooled to `<stateDir>/uploads/`, outside every storage root, one `<id>.part` spool file and
 one `<id>.json` metadata file per session. Bytes are never converted to a string, so binary files are
 preserved bit-for-bit. Limits: at most 4 MiB per decoded chunk, at most 2 GiB total, at most 3 open
-sessions per user, and a session lifetime of 24 hours refreshed on activity.
+sessions per user, and a session lifetime of 24 hours refreshed on activity. Expired sessions and
+orphan spool files are removed by the `upload-cleanup` task action: a session whose `expiresAt` has
+passed is deleted together with its spool file, and a `.part` file with no metadata whose `mtime` is
+older than one hour is deleted. Cleanup runs once at service startup and can be scheduled hourly by
+creating an `upload-cleanup` task (`intervalMinutes: 60`) through the task API.
 
 `POST /api/v1/files/shares` takes `{"root", "path", "password?", "expiresInDays?"}` and answers
 `{"share": {"id", "token", "passwordProtected", "expiresAt"}}`. The `token` is a 32-byte base64url
