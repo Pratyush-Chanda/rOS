@@ -1,6 +1,6 @@
 # rOS Live Acceptance Test Results
 
-Date: 2026-12-26T16:25:48.686Z
+Date: 2027-01-01T13:45:38.298Z
 Engine: rootless Podman podman version 6.1.4
 
 ## Summary
@@ -10,7 +10,7 @@ Engine: rootless Podman podman version 6.1.4
 | Vaultwarden | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
 | Memos | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
 | Uptime Kuma | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
-| BentoPDF | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
+| BentoPDF | works with changes | ✓ | ✓ | ✓ | ✗ | ✓ (200) | ✓ | ✓ |  |
 | Navidrome | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
 | Filebrowser | works with changes | ✓ | ✓ | ✓ | ✓ | ✓ (200) | ✓ | ✓ |  |
 | FreshRSS | works with changes | ✓ | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ |  |
@@ -54,7 +54,7 @@ Engine: rootless Podman podman version 6.1.4
 - Preview: OK
 - Commit: OK
 - Approve: OK
-- Start: OK
+- Start: FAILED
 - HTTP Check: OK (status 200, port 3000)
 - Stop: OK
 - Remove: OK
